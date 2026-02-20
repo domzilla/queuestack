@@ -218,8 +218,8 @@ All non-interactive outputs (`--no-interactive` flag) must be **plain, scriptabl
 | Command | Output Format |
 |---------|--------------|
 | `list --no-interactive` | File paths, one per line |
-| `list --labels --no-interactive` | `label (count)` per line |
-| `list --categories --no-interactive` | `category (count)` per line |
+| `list --labels --no-interactive` | Label names, one per line |
+| `list --categories --no-interactive` | Category names, one per line |
 | `list --attachments --id <ID>` | Attachment names/URLs, one per line |
 | `list --meta --id <ID>` | `key: value` per line (YAML-like) |
 

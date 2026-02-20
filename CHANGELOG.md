@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `list --labels --no-interactive` now outputs plain label names (one per line) without count suffix
+- `list --categories --no-interactive` now outputs plain category names (one per line) without count suffix; uncategorized items are omitted
+
 ## [0.5.6] - 2026-02-04
 
 ### Fixed

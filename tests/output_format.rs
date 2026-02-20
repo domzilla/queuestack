@@ -131,13 +131,13 @@ fn test_list_labels_output_plain_format() {
         .args(["list", "--labels", "--no-interactive"])
         .assert()
         .success()
-        // Should have label (count) format
-        .stdout(predicate::str::contains("bug (1)"))
-        .stdout(predicate::str::contains("feature (1)"))
-        .stdout(predicate::str::contains("urgent (1)"))
+        // Should have plain label names, no counts
+        .stdout(predicate::str::contains("bug"))
+        .stdout(predicate::str::contains("feature"))
+        .stdout(predicate::str::contains("urgent"))
+        .stdout(predicate::str::contains("(").not()) // No count suffix
         // No headers
         .stdout(predicate::str::contains("Labels:").not())
-        .stdout(predicate::str::contains("Label").not().or(predicate::str::contains("label ("))) // Allow "label (X)" but not "Label" header
         .stdout(predicate::str::contains("Count").not())
         .stdout(predicate::str::contains("Open items").not());
 }
@@ -186,11 +186,11 @@ fn test_list_labels_one_per_line() {
 
     assert_eq!(lines.len(), 3, "Expected 3 lines (one per label)");
 
-    // Each line should match pattern: label (count)
+    // Each line should be a plain label name without count
     for line in &lines {
         assert!(
-            line.contains(" (") && line.ends_with(')'),
-            "Each line should be 'label (count)', got: {}",
+            !line.contains(" ("),
+            "Each line should be a plain label name, got: {}",
             line
         );
     }
@@ -230,14 +230,12 @@ fn test_list_labels_includes_closed_labels_with_zero_count() {
 
     let stdout = String::from_utf8_lossy(&output);
 
-    // Labels from closed items should be shown with (0) count
+    // Labels from closed items should still appear (without counts)
+    assert!(stdout.contains("active"), "Should show open label");
+    assert!(stdout.contains("archived"), "Should show closed labels");
     assert!(
-        stdout.contains("active (1)"),
-        "Should show open label with count"
-    );
-    assert!(
-        stdout.contains("archived (0)"),
-        "Should show closed labels with (0) count"
+        !stdout.contains("("),
+        "Non-interactive output should not contain counts"
     );
 }
 
@@ -258,12 +256,12 @@ fn test_list_categories_output_plain_format() {
         .args(["list", "--categories", "--no-interactive"])
         .assert()
         .success()
-        // Should have category (count) format
-        .stdout(predicate::str::contains("bugs (1)"))
-        .stdout(predicate::str::contains("features (1)"))
+        // Should have plain category names, no counts
+        .stdout(predicate::str::contains("bugs"))
+        .stdout(predicate::str::contains("features"))
+        .stdout(predicate::str::contains("(").not()) // No count suffix
         // No headers
         .stdout(predicate::str::contains("Categories:").not())
-        .stdout(predicate::str::contains("Category").not().or(predicate::str::contains("category (")))
         .stdout(predicate::str::contains("Count").not());
 }
 
@@ -273,16 +271,15 @@ fn test_list_categories_uncategorized_format() {
     env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
     commands::init().expect("init");
 
-    // Item without category
+    // Item without category — should not appear in non-interactive output
     create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
 
     qs_cmd(&env)
         .args(["list", "--categories", "--no-interactive"])
         .assert()
         .success()
-        // Should show "Uncategorized" not "(uncategorized)"
-        .stdout(predicate::str::contains("Uncategorized (1)"))
-        .stdout(predicate::str::contains("(uncategorized)").not());
+        // Uncategorized items are skipped in non-interactive output
+        .stdout(predicate::str::contains("Uncategorized").not());
 }
 
 #[test]
@@ -336,14 +333,12 @@ fn test_list_categories_includes_closed_categories_with_zero_count() {
 
     let stdout = String::from_utf8_lossy(&output);
 
-    // Categories from closed items should be shown with (0) count
+    // Categories from closed items should still appear (without counts)
+    assert!(stdout.contains("active"), "Should show open category");
+    assert!(stdout.contains("archived"), "Should show closed categories");
     assert!(
-        stdout.contains("active (1)"),
-        "Should show open category with count"
-    );
-    assert!(
-        stdout.contains("archived (0)"),
-        "Should show closed categories with (0) count"
+        !stdout.contains("("),
+        "Non-interactive output should not contain counts"
     );
 }
 
@@ -368,12 +363,13 @@ fn test_list_categories_one_per_line() {
     let stdout = String::from_utf8_lossy(&output);
     let lines: Vec<&str> = stdout.lines().collect();
 
-    assert_eq!(lines.len(), 3, "Expected 3 lines (one per category)");
+    // Only real categories (bugs, features) — uncategorized items are skipped
+    assert_eq!(lines.len(), 2, "Expected 2 lines (one per real category)");
 
     for line in &lines {
         assert!(
-            line.contains(" (") && line.ends_with(')'),
-            "Each line should be 'category (count)', got: {}",
+            !line.contains(" ("),
+            "Each line should be a plain category name, got: {}",
             line
         );
     }

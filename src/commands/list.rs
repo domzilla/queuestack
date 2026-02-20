@@ -380,9 +380,9 @@ fn execute_labels(filter: &ListOptions, config: &Config) -> Result<()> {
 
     // Check interactive mode
     if !filter.interactive.should_run(config) {
-        // Non-interactive: print labels with open count, one per line
-        for (label, count) in &labels {
-            println!("{label} ({count})");
+        // Non-interactive: print label names, one per line
+        for (label, _) in &labels {
+            println!("{label}");
         }
         return Ok(());
     }
@@ -479,10 +479,11 @@ fn execute_categories(filter: &ListOptions, config: &Config) -> Result<()> {
 
     // Check interactive mode
     if !filter.interactive.should_run(config) {
-        // Non-interactive: print categories with count, one per line
-        for (category, count) in &categories {
-            let name = category.as_deref().unwrap_or("Uncategorized");
-            println!("{name} ({count})");
+        // Non-interactive: print category names, one per line (skip uncategorized)
+        for (category, _) in &categories {
+            if let Some(name) = category {
+                println!("{name}");
+            }
         }
         return Ok(());
     }
