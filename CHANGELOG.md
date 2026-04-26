@@ -8,135 +8,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- `list --labels --no-interactive` now outputs plain label names (one per line) without count suffix
-- `list --categories --no-interactive` now outputs plain category names (one per line) without count suffix; uncategorized items are omitted
+- `list --labels --no-interactive` and `list --categories --no-interactive` now output plain names, one per line, with no count suffix. Uncategorized items are omitted from the categories list.
 
 ## [0.5.6] - 2026-02-04
 
 ### Fixed
-- Markdown files in `.attachments/` directories no longer appear as items in `qs list`
+- Markdown files inside `.attachments/` directories no longer appear as items in `qs list`.
 
 ## [0.5.5] - 2026-02-01
 
 ### Fixed
-- Linux release workflow now correctly uploads stable filename (`qs-linux-x86_64.tar.gz`)
+- The Linux release workflow now uploads the tarball under its stable filename.
 
 ## [0.5.4] - 2026-02-01
 
 ### Changed
-- Linux release tarball now has stable filename (`qs-linux-x86_64.tar.gz`) for version-agnostic download URL
+- The Linux release tarball uses a stable, version-agnostic filename for predictable download URLs.
 
 ## [0.5.3] - 2026-02-01
 
 ### Fixed
-- TUI delete now falls back to `git rm` or permanent delete on Linux (where `trash` command is unavailable)
+- TUI delete falls back to `git rm` (or permanent delete) on Linux, where the `trash` command is unavailable.
 
 ## [0.5.2] - 2026-02-01
 
 ### Added
-- Linux/WSL support with pre-built x86_64 binaries in GitHub releases
+- Linux/WSL support with prebuilt x86_64 binaries published in GitHub releases.
 
 ## [0.5.1] - 2026-02-01
 
 ### Fixed
-- TUI delete now also trashes the item's `.attachments/` directory
+- TUI delete now also trashes the item's `.attachments/` directory.
 
 ## [0.5.0] - 2026-02-01
 
 ### Changed
-- Refactor attachment storage from flat files to sibling `.attachments/` directories
-  - Old: `queuestack/260109-XXX-Attachment-1-screenshot.png` (alongside item)
-  - New: `queuestack/260109-XXX-item-title.attachments/1-screenshot.png` (sibling directory)
-- Simplify attachment filename format to `{counter}-{name}.{ext}` (e.g., `1-screenshot.png`)
-- Update Homebrew publish system with improved post-publish commands and placeholders
+- Attachments are now stored in a sibling `.attachments/` directory next to the item, with simplified `{counter}-{name}.{ext}` filenames.
 
 ## [0.4.1] - 2026-01-22
 
 ### Changed
-- Migrate global config to XDG path `~/.config/queuestack/config`
+- Global config moved to the XDG path `~/.config/queuestack/config`.
 
 ## [0.4.0] - 2026-01-18
 
 ### Changed
-- Rename project from qstack to queuestack (CLI command: `qs`)
-- Remove legacy qstack paths from gitignore
+- Renamed the project from qstack to queuestack. The CLI command is now `qs`.
 
 ## [0.3.0] - 2026-01-17
 
 ### Added
-- Ctrl+Alt+S shortcut to save wizard without opening editor
+- Ctrl+Alt+S shortcut to save the wizard without opening the editor.
 
 ### Changed
-- Redesign wizard with two-panel layout and Tab navigation
-- Remove Content step from wizard, open external editor instead
-- Integrate selection/status info into widget titles
-- Mute content of unfocused SelectList and MultiSelect widgets
-- Add two empty lines after frontmatter in new items
+- Redesigned the wizard with a two-panel layout and Tab navigation.
+- The Content step is gone; the wizard now opens an external editor instead.
+- Selection and status info is integrated into widget titles, and unfocused widget content is muted.
 
 ### Fixed
-- Support shell-quoted arguments in editor config
+- Editor configuration now respects shell-quoted arguments.
 
 ## [0.2.0] - 2026-01-16
 
 ### Added
-- Template system for reusable item patterns with slug lookup and attachment inheritance
-- Config validation and auto-update to setup command
-
-### Changed
-- Comment out all fields in project config template by default
-- Update documentation for template system
+- Template system for reusable item patterns, with slug lookup and attachment inheritance.
+- Config validation and auto-update during the setup command.
 
 ## [0.1.3] - 2026-01-14
 
 ### Added
-- Option+Arrow word navigation in content editor
-- Show item ID in wizard header when editing
-- Paste (CMD+V) support to all TUI text inputs
+- Option+Arrow word navigation in the content editor.
+- Item ID is shown in the wizard header when editing.
+- Paste (CMD+V) support across all TUI text inputs.
 
 ### Fixed
-- Improve content editor UX
-- Disable vim-style modal editing in content editor
-- Enable soft line wrap in TUI content editor
+- Several content editor improvements: disabled vim-style modal editing and enabled soft line wrap.
 
 ## [0.1.2] - 2026-01-14
 
 ### Added
-- GitHub Actions workflow for Homebrew bottles
-- Homebrew installation documentation and release workflow
+- GitHub Actions workflow for Homebrew bottle builds, plus installation documentation.
 
 ### Fixed
-- Correct bottle filename format and tags for macOS builds
+- Corrected bottle filename format and tags for macOS builds.
 
 ## [0.1.0] - 2026-01-14
 
 ### Added
-- Initial CLI implementation with `new`, `list`, `update`, `close`, `search` commands
-- Interactive TUI wizard for creating new items with ratatui
-- File and URL attachment support for items
-- Labels and categories for organizing items
-- Interactive selection mode for list command
-- Shell autocompletion support (bash, zsh, fish)
-- Global and project-level configuration system
-- Git integration for tracking item changes
-- Colorized help output with clap styles
-- Filter overlay and action menu popup in TUI
-- Full UTF-8 support with proper CJK/emoji alignment
-- Category filter and remove-label functionality
-- `--file` option as alternative to `--id` for item operations
+- Initial CLI release with `new`, `list`, `update`, `close`, and `search` commands.
+- Interactive TUI wizard for creating items, built on ratatui.
+- File and URL attachments, labels, and categories for organizing items.
+- Interactive selection mode in `list`, with filter overlay and action menu popup.
+- Shell autocompletion for bash, zsh, and fish.
+- Global and project-level configuration system, plus git integration for tracking item changes.
+- Full UTF-8 support with proper CJK and emoji column alignment.
+- `--file` option as an alternative to `--id` for item operations.
 
 ### Changed
-- Normalize labels and categories to lowercase with hyphens
-- Derive category from path instead of storing in frontmatter
-- Replace table output with simple lists and TUI columns
-- Display full IDs instead of date-only portion
-- Consolidate labels, categories, and attachments into list command
+- Labels and categories are normalized to lowercase with hyphens.
+- Category is derived from the item's path rather than stored in frontmatter.
+- Output format simplified to plain lists and TUI columns.
 
 ### Fixed
-- Use display width for proper column alignment with CJK characters and emoji
-- Preserve selection state when cloning SelectList
-- Respect --closed flag in labels/categories modes
-- Skip git commands for untracked/ignored files
-- Exit silently when user cancels selection with ESC
+- Column alignment uses display width to handle CJK characters and emoji correctly.
+- Selection state is preserved when cloning a `SelectList`.
+- The `--closed` flag is now honored in labels/categories modes.
+- Git commands are skipped for untracked or ignored files.
+- Cancelling a selection with ESC exits silently.
 
 [Unreleased]: https://github.com/domzilla/queuestack/compare/v0.5.5...HEAD
 [0.5.5]: https://github.com/domzilla/queuestack/compare/v0.5.4...v0.5.5
