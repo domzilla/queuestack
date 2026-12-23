@@ -262,6 +262,111 @@ pub fn setup_test_env_non_interactive() -> TestEnv {
 }
 
 // =============================================================================
+// Git Remote Helpers
+// =============================================================================
+
+/// A project that is a clone of a bare remote, and a second clone to push changes from.
+pub struct RemoteEnv {
+    /// The project
+    pub env: TestEnv,
+    /// Contains the remote and the clone of the teammate
+    dir: TempDir,
+}
+
+impl RemoteEnv {
+    /// Creates the remote with a project and the given items, and clones it.
+    ///
+    /// `add_items` gets the stack directory of the teammate.
+    pub fn new(add_items: impl FnOnce(&Path)) -> Self {
+        let env = TestEnv::new();
+        env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
+        isolate_git();
+
+        let dir = TempDir::new().expect("Failed to create temp remote dir");
+        let remote = Self { env, dir };
+        git(
+            remote.dir.path(),
+            &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+        );
+        remote.clone_to(&remote.teammate());
+        fs::write(remote.teammate().join(".queuestack"), "").expect("Failed to write config");
+        fs::write(remote.teammate().join("other.txt"), "other").expect("Failed to write file");
+        add_items(&remote.teammate().join("queuestack"));
+        remote.push();
+        remote.clone_to(remote.env.project_path());
+        remote
+    }
+
+    fn clone_to(&self, path: &Path) {
+        let path = path.to_str().unwrap();
+        git(self.dir.path(), &["clone", "--quiet", "remote.git", path]);
+        git(Path::new(path), &["config", "user.name", "Test User"]);
+        git(
+            Path::new(path),
+            &["config", "user.email", "test@example.com"],
+        );
+    }
+
+    /// Returns the path to the bare remote.
+    pub fn bare_repo(&self) -> PathBuf {
+        self.dir.path().join("remote.git")
+    }
+
+    /// Returns the path to the teammate's clone.
+    pub fn teammate(&self) -> PathBuf {
+        self.dir.path().join("teammate")
+    }
+
+    /// Runs the binary in the teammate's clone.
+    pub fn teammate_qs(&self, args: &[&str]) {
+        qs_cmd(&self.env)
+            .current_dir(self.teammate())
+            .args(args)
+            .assert()
+            .success();
+    }
+
+    /// Commits and pushes all changes of the teammate.
+    pub fn push(&self) {
+        commit_all(&self.teammate());
+        git(&self.teammate(), &["push", "--quiet", "origin", "main"]);
+    }
+
+    /// Updates the project's remote-tracking branch, without using the code under test.
+    pub fn plain_fetch(&self) {
+        git(self.env.project_path(), &["fetch", "--quiet"]);
+    }
+}
+
+/// Keeps git in this process away from the user's config and the repo a pre-commit hook runs in.
+///
+/// Has to be called while a `TestEnv` exists, so that no other test runs at the same time.
+pub fn isolate_git() {
+    env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+    env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    for variable in ["GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE"] {
+        env::remove_var(variable);
+    }
+}
+
+/// Commits all changes in a repo.
+pub fn commit_all(repo: &Path) {
+    git(repo, &["add", "--all"]);
+    git(repo, &["commit", "--quiet", "-m", "Change items"]);
+}
+
+/// Runs a git command and returns what it prints. Fails if it doesn't succeed.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("Failed to run git");
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+// =============================================================================
 // Config Builder Helpers
 // =============================================================================
 
@@ -559,7 +664,7 @@ pub fn create_test_template(
 }
 
 /// Writes an item file and returns its path.
-fn write_test_item(
+pub fn write_test_item(
     root: &Path,
     id: &str,
     title: &str,

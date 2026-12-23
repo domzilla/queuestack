@@ -315,6 +315,19 @@ pub fn remove_file(path: &Path) -> Result<()>           // Uses git rm if availa
 pub fn user_name() -> Option<String>                    // git config user.name
 ```
 
+#### `remote.rs` — Remote Items
+
+Finds items that exist only on the upstream of the current branch, without touching the working tree:
+
+```rust
+pub fn load(config: &Config) -> Result<Option<RemoteItems>>            // Never uses the network
+pub fn fetch(config: &Config, timeout: Duration) -> Result<()>         // Never asks for credentials
+```
+
+- **Mirror** — The upstream's stack is written to `<git dir>/queuestack/remote/<commit>/<stack>/`, once per commit and write-protected. `<stack>` is the path of the stack in the repo with `/` as `%2F`, as a repo can contain several projects. `RemoteItems::config` has the mirror as stack, so `walk_items()`, `derive_category()` etc. work with it. Mirrors of other commits are deleted after 10 minutes without use. Attachments in Git LFS are pointer files.
+- **Selection** — Only items changed on the upstream since the merge base count. If their ID exists locally or existed at the merge base, they're not remote items. Items closed on the upstream but open locally are listed separately.
+- **Fetch** — Runs in its own process group. It's ended after the timeout or when `qs` ends, including child processes like `ssh`.
+
 ### ID Module (`src/id/`)
 
 Generates unique, sortable identifiers.

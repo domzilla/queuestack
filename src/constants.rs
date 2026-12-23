@@ -5,6 +5,8 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
+use std::time::Duration;
+
 // =============================================================================
 // UI Display
 // =============================================================================
@@ -71,6 +73,16 @@ pub const GLOBAL_CONFIG_DIR: &str = ".config/queuestack";
 
 /// Global configuration file name (inside `GLOBAL_CONFIG_DIR`).
 pub const GLOBAL_CONFIG_FILENAME: &str = "config";
+
+// =============================================================================
+// Remote Items
+// =============================================================================
+
+/// Directory of the mirrors of the upstream (inside the git directory).
+pub const MIRROR_DIR: &str = "queuestack/remote";
+
+/// Timeout for fetching. Has to be shorter than the minute between automatic fetches.
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 // =============================================================================
 // Shell Completion Paths

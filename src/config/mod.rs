@@ -64,6 +64,15 @@ impl Config {
         })
     }
 
+    /// Returns the same configuration for a copy of the stack in another place
+    #[must_use]
+    pub fn with_stack(&self, project_root: PathBuf, stack_dir: String) -> Self {
+        let mut config = self.clone();
+        config.project_root = project_root;
+        config.project.stack_dir = Some(stack_dir);
+        config
+    }
+
     // -------------------------------------------------------------------------
     // Resolution methods: project overrides global
     // -------------------------------------------------------------------------

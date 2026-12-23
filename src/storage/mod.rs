@@ -6,6 +6,7 @@
 //! Licensed under the MIT License.
 
 pub mod git;
+pub mod remote;
 
 use std::{
     collections::BTreeSet,
@@ -263,15 +264,13 @@ fn find_by_id(config: &Config, partial_id: &str) -> Result<PathBuf> {
 ///
 /// It's taken from the filename if the file can't be parsed. Loading the item tells the user why.
 fn read_id(path: &Path) -> String {
-    Item::load(path).map_or_else(
-        |_| {
-            let stem = file_stem(path);
-            id::extract_from_file_stem(&stem)
-                .unwrap_or_default()
-                .to_string()
-        },
-        |item| item.id().to_string(),
-    )
+    Item::load(path).map_or_else(|_| id_from_filename(path), |item| item.id().to_string())
+}
+
+fn id_from_filename(path: &Path) -> String {
+    id::extract_from_file_stem(&file_stem(path))
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn file_stem(path: &Path) -> String {
