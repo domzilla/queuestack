@@ -86,6 +86,11 @@ qs list --attachments --file queuestack/260109-*.md  # Use file path instead of 
 qs list --meta --id 260109                 # Show item metadata/frontmatter
 qs search "query"                          # Search and select
 qs search "bug" --full-text --no-interactive  # Full-text search
+qs list --remote                           # List items on the upstream that don't exist locally
+qs list --remote --closed                  # Same for closed items, plus local open ones closed on the remote
+qs list --remote --templates               # Same for templates
+qs list --remote --fetch                   # Fetch first (default: state of the last fetch, no network)
+qs search "bug" --remote                   # Search remote items (also with --closed, --full-text, --fetch)
 qs update --id 260109 --title "New Title"  # Update item
 qs update --id 26 --label urgent           # Partial ID match
 qs update --id 26 --remove-label urgent    # Remove label
@@ -145,6 +150,12 @@ Commands that accept `--id` also accept `--file` as an alternative. This enables
 
 The `--id` and `--file` options are mutually exclusive.
 
+### Remote Items
+
+`--remote` lists read-only copies of items in the git directory (see `storage/remote.rs`). `list --meta` and `list --attachments` accept their paths. Commands that change an item have to get it with `ItemRef::resolve_for_change`, which refuses them.
+
+`--fetch` moves the remote-tracking branch, which weakens a plain `git push --force-with-lease`.
+
 ## Non-Interactive Output Format
 All non-interactive outputs (`--no-interactive` flag) must be **plain, scriptable, line-separated lists**:
 
@@ -158,6 +169,8 @@ All non-interactive outputs (`--no-interactive` flag) must be **plain, scriptabl
 | Command | Output Format |
 |---------|--------------|
 | `list --no-interactive` | File paths, one per line |
+| `list --remote --no-interactive` | Absolute file paths, one per line |
+| `search <query> --no-interactive` | Like `list`, also with `--remote` |
 | `list --labels --no-interactive` | Label names, one per line |
 | `list --categories --no-interactive` | Category names, one per line |
 | `list --attachments --id <ID>` | Attachment names/URLs, one per line |

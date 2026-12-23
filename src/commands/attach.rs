@@ -38,7 +38,7 @@ pub struct AttachRemoveArgs {
 pub fn execute_add(args: AttachAddArgs) -> Result<()> {
     let config = Config::load()?;
     let LoadedItem { path, mut item } =
-        ItemRef::from_options(args.id, args.file)?.resolve(&config)?;
+        ItemRef::from_options(args.id, args.file)?.resolve_for_change(&config)?;
 
     if item.status() == Status::Closed {
         bail!("Cannot attach to a closed item. Use 'qs reopen' first.");
@@ -63,7 +63,7 @@ pub fn execute_add(args: AttachAddArgs) -> Result<()> {
 pub fn execute_remove(args: AttachRemoveArgs) -> Result<()> {
     let config = Config::load()?;
     let LoadedItem { path, mut item } =
-        ItemRef::from_options(args.id, args.file)?.resolve(&config)?;
+        ItemRef::from_options(args.id, args.file)?.resolve_for_change(&config)?;
 
     let attachment_count = item.attachments().len();
     if attachment_count == 0 {

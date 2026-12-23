@@ -8,11 +8,12 @@
 
 mod common;
 
-use std::fs;
+use std::{fs, path::Path};
 
 use common::{
     create_archived_item, create_test_item, create_test_item_with_attachments,
-    create_test_template, qs_cmd, qs_stdout, setup_test_env_non_interactive,
+    create_test_template, make_item_content, qs_cmd, qs_stdout, setup_test_env_non_interactive,
+    write_test_item, RemoteEnv,
 };
 use predicates::prelude::*;
 
@@ -47,6 +48,66 @@ fn test_list_items_empty_no_extra_output() {
         .assert()
         .success()
         .stdout(predicate::str::is_match(r"^No items found\.\n$").unwrap());
+}
+
+// =============================================================================
+// --remote --no-interactive Output Tests
+// =============================================================================
+
+#[test]
+fn test_remote_items_output_absolute_paths() {
+    let remote = RemoteEnv::new(|_| {});
+    let stack = remote.teammate().join("queuestack");
+    for (id, status, root) in [
+        ("260101-AAA", "open", stack.clone()),
+        ("260102-BBB", "open", stack.clone()),
+        ("260103-CCC", "closed", stack.join(".archive")),
+        ("260104-DDD", "template", stack.join(".templates")),
+    ] {
+        let content = make_item_content(id, "Task", status, &[], None, None);
+        write_test_item(&root, id, "Task", Some("bugs"), &content);
+    }
+    remote.push();
+    remote.plain_fetch();
+
+    for (args, expected) in [
+        (
+            &["list"][..],
+            &["bugs/260101-AAA-task.md", "bugs/260102-BBB-task.md"][..],
+        ),
+        (
+            &["search", "task"],
+            &["bugs/260101-AAA-task.md", "bugs/260102-BBB-task.md"],
+        ),
+        (&["list", "--closed"], &[".archive/bugs/260103-CCC-task.md"]),
+        (
+            &["list", "--templates"],
+            &[".templates/bugs/260104-DDD-task.md"],
+        ),
+    ] {
+        let args = [args, &["--remote", "--no-interactive"]].concat();
+        let output = qs_stdout(&remote.env, &args);
+        assert!(output.ends_with('\n'));
+        let paths: Vec<&Path> = output.lines().map(Path::new).collect();
+        assert_eq!(paths.len(), expected.len(), "{output}");
+        for (path, expected) in paths.iter().zip(expected) {
+            assert!(path.is_absolute() && path.is_file(), "{output}");
+            assert!(path.ends_with(expected), "{output}");
+        }
+    }
+}
+
+#[test]
+fn test_remote_items_empty_no_extra_output() {
+    let remote = RemoteEnv::new(|_| {});
+    let list = |args: &[&str]| {
+        let args = [&["list", "--remote", "--no-interactive"], args].concat();
+        qs_stdout(&remote.env, &args)
+    };
+
+    assert_eq!(list(&[]), "No items found.\n");
+    assert_eq!(list(&["--closed"]), "No items found.\n");
+    assert_eq!(list(&["--templates"]), "No templates found.\n");
 }
 
 // =============================================================================

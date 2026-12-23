@@ -14,9 +14,15 @@ use owo_colors::OwoColorize;
 use super::{edit, execute_close, execute_reopen};
 use crate::{
     config::Config,
-    constants::{NO_CATEGORIES_MESSAGE, NO_ITEMS_MESSAGE, NO_LABELS_MESSAGE, UNCATEGORIZED},
+    constants::{
+        FETCH_TIMEOUT, NO_CATEGORIES_MESSAGE, NO_ITEMS_MESSAGE, NO_LABELS_MESSAGE, UNCATEGORIZED,
+    },
     item::{matches_filter, FilterCriteria, Item},
-    storage::{self, ItemRef, LoadedItem, Vocabulary},
+    storage::{
+        self,
+        remote::{self, RemoteItems},
+        ItemRef, LoadedItem, Vocabulary,
+    },
     ui::{self, InteractiveArgs, ItemAction},
 };
 
@@ -37,6 +43,19 @@ pub enum StatusFilter {
     Open,
     /// Show only closed/archived items
     Closed,
+}
+
+/// Where the listed items come from
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Source {
+    /// The project (default)
+    #[default]
+    Local,
+    /// The upstream of the current branch, as far as its items differ from the local ones
+    Remote {
+        /// Fetch first instead of using the last fetched state
+        fetch: bool,
+    },
 }
 
 /// Special list modes
@@ -62,6 +81,7 @@ pub enum ListMode {
 pub struct ListOptions {
     pub mode: ListMode,
     pub status: StatusFilter,
+    pub source: Source,
     pub labels: Vec<String>,
     pub author: Option<String>,
     pub category: Option<String>,
@@ -85,17 +105,38 @@ impl ListOptions {
 }
 
 /// Loads the open or closed items that match the filter.
+///
+/// The closed items of the remote include those that are still open locally.
 pub fn collect_items(
     config: &Config,
+    source: Source,
     status: StatusFilter,
     criteria: &FilterCriteria,
-) -> Vec<Item> {
-    let mut items = match status {
-        StatusFilter::Open => storage::load_items(storage::walk_items(config)),
-        StatusFilter::Closed => storage::load_items(storage::walk_archived(config)),
+) -> Result<Vec<Item>> {
+    let mut items = match source {
+        Source::Local => match status {
+            StatusFilter::Open => storage::load_items(storage::walk_items(config)),
+            StatusFilter::Closed => storage::load_items(storage::walk_archived(config)),
+        },
+        Source::Remote { fetch } => load_remote(config, fetch, |remote| match status {
+            StatusFilter::Open => remote.open,
+            StatusFilter::Closed => [remote.closed, remote.closed_on_remote].concat(),
+        })?,
     };
     retain_matching(&mut items, config, criteria);
-    items
+    Ok(items)
+}
+
+/// Loads some of the remote items, after fetching them if that's wanted.
+fn load_remote(
+    config: &Config,
+    fetch: bool,
+    select: impl FnOnce(RemoteItems) -> Vec<Item>,
+) -> Result<Vec<Item>> {
+    if fetch {
+        remote::fetch(config, FETCH_TIMEOUT)?;
+    }
+    Ok(remote::load(config)?.map(select).unwrap_or_default())
 }
 
 fn retain_matching(items: &mut Vec<Item>, config: &Config, criteria: &FilterCriteria) {
@@ -111,6 +152,19 @@ pub fn sort_items(items: &mut [Item], sort: SortBy) {
         SortBy::Id => items.sort_by(|a, b| a.id().cmp(b.id())),
         SortBy::Date => items.sort_by_key(|item| Reverse(item.created_at())),
         SortBy::Title => items.sort_by_key(|item| item.title().to_lowercase()),
+    }
+}
+
+/// Prints the paths of items, one per line.
+///
+/// Those of remote items are absolute, as the git directory can be outside of the project.
+pub fn print_paths(items: &[Item], source: Source, config: &Config) -> Result<()> {
+    match source {
+        Source::Local => ui::print_paths(items, config),
+        Source::Remote { .. } => {
+            let paths = items.iter().filter_map(|item| item.path.as_ref());
+            ui::print_lines(paths.map(|path| path.display()))
+        }
     }
 }
 
@@ -130,7 +184,7 @@ pub fn execute(options: ListOptions) -> Result<()> {
 
 /// Lists items (default mode).
 fn execute_items(options: &ListOptions, config: &Config) -> Result<()> {
-    let mut items = collect_items(config, options.status, &options.criteria());
+    let mut items = collect_items(config, options.source, options.status, &options.criteria())?;
     if items.is_empty() {
         println!("{NO_ITEMS_MESSAGE}");
         return Ok(());
@@ -138,7 +192,15 @@ fn execute_items(options: &ListOptions, config: &Config) -> Result<()> {
     sort_items(&mut items, options.sort);
 
     if !options.interactive.should_run(config) {
-        return ui::print_paths(&items, config);
+        return print_paths(&items, options.source, config);
+    }
+
+    // The action menu would offer to change them
+    if options.source != Source::Local {
+        if let Some(selection) = ui::select_item("Select an item to open", &items, config, true)? {
+            ui::open_item_in_editor(&items[selection], config)?;
+        }
+        return Ok(());
     }
 
     let vocabulary = Vocabulary::new(config, &items);
@@ -288,7 +350,10 @@ fn execute_meta(options: ListOptions, config: &Config) -> Result<()> {
 
 /// Lists all templates.
 fn execute_templates(options: &ListOptions, config: &Config) -> Result<()> {
-    let mut templates = storage::load_items(storage::walk_templates(config));
+    let mut templates = match options.source {
+        Source::Local => storage::load_items(storage::walk_templates(config)),
+        Source::Remote { fetch } => load_remote(config, fetch, |remote| remote.templates)?,
+    };
     retain_matching(&mut templates, config, &options.criteria());
 
     if templates.is_empty() {
@@ -298,7 +363,7 @@ fn execute_templates(options: &ListOptions, config: &Config) -> Result<()> {
     sort_items(&mut templates, options.sort);
 
     if !options.interactive.should_run(config) {
-        return ui::print_paths(&templates, config);
+        return print_paths(&templates, options.source, config);
     }
 
     if let Some(selection) = ui::select_item("Select a template", &templates, config, false)? {

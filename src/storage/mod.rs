@@ -92,8 +92,10 @@ fn locate(config: &Config, path: &Path) -> Option<(Location, Option<String>)> {
 ///
 /// Returns `Some(category)` if the item is in a category subdirectory,
 /// or `None` if it's in the root of queuestack/archive/templates.
+/// Also works for remote items, whose files are in a mirror.
 pub fn derive_category(config: &Config, path: &Path) -> Option<String> {
-    locate(config, path)?.1
+    let mirror = remote::mirror_config(config, path);
+    locate(mirror.as_ref().unwrap_or(config), path)?.1
 }
 
 /// Returns the category of an item loaded from disk.
@@ -212,7 +214,21 @@ impl ItemRef {
         }
     }
 
-    /// Resolves the reference to a loaded item.
+    /// Resolves the reference to a loaded item that is going to be changed.
+    ///
+    /// Fails for remote items. Their files are write-protected, but could still be moved.
+    pub fn resolve_for_change(&self, config: &Config) -> Result<LoadedItem> {
+        let loaded = self.resolve(config)?;
+        if remote::mirror_config(config, &loaded.path).is_some() {
+            bail!(
+                "Item '{}' is a read-only copy from the remote. It has to be pulled before it can be changed.",
+                loaded.item.id()
+            );
+        }
+        Ok(loaded)
+    }
+
+    /// Resolves the reference to a loaded item, which can be a remote item.
     pub fn resolve(&self, config: &Config) -> Result<LoadedItem> {
         let path = match self {
             Self::Id(id) => find_by_id(config, id)?,

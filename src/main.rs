@@ -16,7 +16,7 @@ use clap_complete::Shell;
 use owo_colors::OwoColorize;
 use queuestack::commands::{
     self, AttachAddArgs, AttachRemoveArgs, InteractiveArgs, ListMode, ListOptions, NewArgs,
-    SearchArgs, SortBy, StatusFilter, UpdateArgs,
+    SearchArgs, SortBy, Source, StatusFilter, UpdateArgs,
 };
 
 const STYLES: Styles = Styles::styled()
@@ -195,7 +195,11 @@ Special modes:\n  \
 --categories    List unique categories across all items\n  \
 --attachments   List attachments for a specific item (requires --id or --file)\n  \
 --meta          Show metadata/frontmatter for a specific item (requires --id or --file)\n  \
---templates     List all templates",
+--templates     List all templates\n\n\
+Remote items:\n  \
+--remote lists items that were pushed by others, but not pulled yet. With --closed, it also \
+lists items that were closed on the remote, but are still open locally. --no-interactive prints absolute paths to read-only \
+copies, which have to be pulled before they can be changed.",
         after_help = concat!(
             h!("Examples:"), "\n  ",
             c!("qs list"), "                            List items, select one to open\n  ",
@@ -208,7 +212,8 @@ Special modes:\n  \
             c!("qs list --categories"), "               List all unique categories\n  ",
             c!("qs list --attachments --id "), a!("260109"), "      List attachments for item\n  ",
             c!("qs list --meta --id "), a!("260109"), "             Show item metadata\n  ",
-            c!("qs list --templates"), "                List all templates\n\n",
+            c!("qs list --templates"), "                List all templates\n  ",
+            c!("qs list --remote --fetch"), "           Fetch and list items that aren't pulled yet\n\n",
             h!("Interactive mode:"), " Use arrow keys to navigate, Enter to select, Esc to cancel."
         )
     )]
@@ -247,23 +252,23 @@ Special modes:\n  \
 
         /// List unique labels across all items
         #[arg(long,
-            conflicts_with_all = ["categories", "attachments", "meta", "templates"])]
+            conflicts_with_all = ["categories", "attachments", "meta", "templates", "remote"])]
         labels: bool,
 
         /// List unique categories across all items
         #[arg(long,
-            conflicts_with_all = ["labels", "attachments", "meta", "templates"])]
+            conflicts_with_all = ["labels", "attachments", "meta", "templates", "remote"])]
         categories: bool,
 
         /// List attachments for a specific item
         #[arg(long,
-            conflicts_with_all = ["labels", "categories", "meta", "templates"],
+            conflicts_with_all = ["labels", "categories", "meta", "templates", "remote"],
             requires = "item_ref")]
         attachments: bool,
 
         /// Show metadata for a specific item
         #[arg(long,
-            conflicts_with_all = ["labels", "categories", "attachments", "templates"],
+            conflicts_with_all = ["labels", "categories", "attachments", "templates", "remote"],
             requires = "item_ref")]
         meta: bool,
 
@@ -271,6 +276,9 @@ Special modes:\n  \
         #[arg(long,
             conflicts_with_all = ["labels", "categories", "attachments", "meta"])]
         templates: bool,
+
+        #[command(flatten)]
+        remote: RemoteArgs,
 
         #[command(flatten)]
         item: ItemRefArgs,
@@ -286,14 +294,16 @@ Search behavior:\n  \
 - Single match: opens the item directly (in interactive mode)\n  \
 - Multiple matches: shows interactive selector or lists results\n  \
 - No matches: returns an error\n\n\
-Use --full-text to also search within the markdown body content.",
+Use --full-text to also search within the markdown body content, and --remote to search items \
+that were pushed by others, but not pulled yet.",
         after_help = concat!(
             h!("Examples:"), "\n  ",
             c!("qs search "), a!("\"login bug\""), "                 Search and select interactively\n  ",
             c!("qs search "), a!("\"260109-0A2B3C4\""), "            Search by ID\n  ",
             c!("qs search "), a!("\"auth\""), c!(" --full-text"), "          Include body content in search\n  ",
             c!("qs search "), a!("\"bug\""), c!(" --no-interactive"), "      Just list matching items\n  ",
-            c!("qs search "), a!("\"old task\""), c!(" --closed"), "         Search in archived items\n\n",
+            c!("qs search "), a!("\"old task\""), c!(" --closed"), "         Search in archived items\n  ",
+            c!("qs search "), a!("\"bug\""), c!(" --remote"), "              Search in items that aren't pulled yet\n\n",
             h!("Interactive mode:"), " Use arrow keys to navigate, Enter to select, Esc to cancel."
         )
     )]
@@ -316,6 +326,9 @@ Use --full-text to also search within the markdown body content.",
         /// Search in closed/archived items instead of open
         #[arg(long)]
         closed: bool,
+
+        #[command(flatten)]
+        remote: RemoteArgs,
     },
 
     /// Update an existing item
@@ -483,6 +496,28 @@ struct ItemRefArgs {
     file: Option<PathBuf>,
 }
 
+/// Selects items of the git remote instead of the local ones
+#[derive(Args)]
+struct RemoteArgs {
+    /// Only items on the upstream of the current branch that don't exist locally
+    #[arg(long)]
+    remote: bool,
+
+    /// Fetch first instead of using the last fetched state
+    #[arg(long, requires = "remote")]
+    fetch: bool,
+}
+
+impl RemoteArgs {
+    const fn source(&self) -> Source {
+        if self.remote {
+            Source::Remote { fetch: self.fetch }
+        } else {
+            Source::Local
+        }
+    }
+}
+
 /// Subcommands for the attachments command
 #[derive(Subcommand)]
 enum AttachmentsAction {
@@ -584,6 +619,7 @@ fn run() -> Result<()> {
             attachments,
             meta,
             templates,
+            remote,
             item,
         } => {
             let mode = if labels {
@@ -607,6 +643,7 @@ fn run() -> Result<()> {
             commands::list(ListOptions {
                 mode,
                 status,
+                source: remote.source(),
                 labels: label,
                 author,
                 category: filter_category,
@@ -626,6 +663,7 @@ fn run() -> Result<()> {
             interactive,
             no_interactive,
             closed,
+            remote,
         } => commands::search(&SearchArgs {
             query,
             full_text,
@@ -634,6 +672,7 @@ fn run() -> Result<()> {
                 no_interactive,
             },
             closed,
+            source: remote.source(),
         }),
 
         Commands::Update {

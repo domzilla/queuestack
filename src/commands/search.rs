@@ -7,7 +7,7 @@
 
 use anyhow::{anyhow, bail, Result};
 
-use super::list::{collect_items, sort_items, SortBy, StatusFilter};
+use super::list::{collect_items, print_paths, sort_items, SortBy, Source, StatusFilter};
 use crate::{
     config::Config,
     item::{matches_query, FilterCriteria},
@@ -23,6 +23,7 @@ pub struct SearchArgs {
     pub interactive: InteractiveArgs,
     /// Search closed items instead of open ones
     pub closed: bool,
+    pub source: Source,
 }
 
 /// Executes the search command.
@@ -40,7 +41,7 @@ pub fn execute(args: &SearchArgs) -> Result<()> {
     } else {
         StatusFilter::Open
     };
-    let mut items = collect_items(&config, status, &FilterCriteria::default());
+    let mut items = collect_items(&config, args.source, status, &FilterCriteria::default())?;
     items.retain(|item| matches_query(item, &args.query, args.full_text));
     sort_items(&mut items, SortBy::Id);
 
@@ -49,7 +50,7 @@ pub fn execute(args: &SearchArgs) -> Result<()> {
     }
 
     if !args.interactive.is_enabled(&config) {
-        return ui::print_paths(&items, &config);
+        return print_paths(&items, args.source, &config);
     }
 
     if let [item] = items.as_slice() {

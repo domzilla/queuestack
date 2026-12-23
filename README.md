@@ -13,6 +13,7 @@ Items are stored as plain Markdown files—human-readable, grep-friendly, and ea
 - **Attachments** — Attach files or URLs to any item
 - **Categories & Labels** — Organize items in subdirectories and tag them
 - **Git-aware** — Uses `git mv` when renaming to preserve history
+- **Remote items** — See items that were pushed by others before you pull
 - **Shell completions** — Tab completion for Bash, Zsh, Fish, and PowerShell
 
 ## Installation
@@ -70,6 +71,10 @@ qs list --closed                         # Show archived items
 qs search "login"                        # Search titles and IDs
 qs search "memory" --full-text           # Search body content too
 
+# Items that aren't pulled yet
+qs list --remote --fetch                 # Fetch, then list them
+qs search "login" --remote               # Search them as of the last fetch
+
 # Update
 qs update --id 260109 --title "New title"
 qs update --id 26 --label urgent         # Partial ID match
@@ -103,7 +108,9 @@ qs new "Login Bug" --from-template "Bug Report"  # Create from template
 | `list --templates` | List all templates |
 | `list --labels` | List all labels in use |
 | `list --categories` | List all categories in use |
+| `list --remote` | List items that aren't pulled yet |
 | `search <query>` | Search by title, ID, or content |
+| `search <query> --remote` | Search items that aren't pulled yet |
 | `update --id <id>` | Update title, labels, or category |
 | `close --id <id>` | Archive an item |
 | `reopen --id <id>` | Restore from archive |
@@ -157,6 +164,23 @@ qs list --no-interactive
 # Search and get results as text
 qs search "bug" --no-interactive
 ```
+
+## Remote Items
+
+If the project is in a git repo, `--remote` shows the items on the upstream of the current branch that don't exist locally. Your working tree isn't touched.
+
+| Command | Shows |
+|---------|-------|
+| `list --remote` | Open items |
+| `list --remote --closed` | Closed items, and items that were closed on the remote but are still open locally |
+| `list --remote --templates` | Templates |
+| `search <query> --remote` | The same items, filtered by the query (also with `--closed` and `--full-text`) |
+
+- Without `--fetch`, the state of the last fetch is used, and the network never is. With `--fetch`, the command fails if fetching does. It never asks for credentials.
+- `--no-interactive` prints absolute paths to copies in the git directory. They work with `list --meta` and `list --attachments`, but are read-only: pull an item before you change it.
+- Without git or an upstream, there are no remote items.
+
+**Note:** Like `git fetch`, `--fetch` moves the remote-tracking branch (e.g. `origin/main`). That weakens a plain `git push --force-with-lease`, which then also overwrites commits you haven't looked at yet. Use `--force-with-lease=<branch>:<commit>` instead.
 
 ## Storage Format
 

@@ -118,6 +118,27 @@ pub fn load(config: &Config) -> Result<Option<RemoteItems>> {
     }))
 }
 
+/// Returns a config with the mirror as stack that a file is in, or `None` if it's not in a mirror.
+///
+/// This also finds mirrors of other repos and worktrees.
+pub fn mirror_config(config: &Config, path: &Path) -> Option<Config> {
+    // Not of the file itself: it can be a symlink to somewhere else
+    let dir = path.parent()?.canonicalize().ok()?;
+
+    // `<mirrors>/<commit>/<name>`
+    dir.ancestors().find_map(|stack| {
+        let commit_dir = stack.parent()?;
+        let commit = commit_dir.file_name()?.to_str()?;
+        // A category can be called `remote`
+        let is_commit = commit.len() >= 40 && commit.chars().all(|c| c.is_ascii_hexdigit());
+        if !is_commit || !commit_dir.parent()?.ends_with(MIRROR_DIR) {
+            return None;
+        }
+        let name = stack.file_name()?.to_str()?.to_string();
+        Some(config.with_stack(commit_dir.to_path_buf(), name))
+    })
+}
+
 /// Fetches from the remote of the upstream, without ever asking for credentials.
 ///
 /// Blocks until it's done or the timeout is reached. If the process ends before, so does the

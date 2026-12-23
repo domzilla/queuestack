@@ -279,6 +279,7 @@ pub enum ItemRef {
 impl ItemRef {
     pub fn from_options(id: Option<String>, file: Option<PathBuf>) -> Result<Self>;
     pub fn resolve(&self, config: &Config) -> Result<LoadedItem>;
+    pub fn resolve_for_change(&self, config: &Config) -> Result<LoadedItem>;  // Refuses remote items
 }
 ```
 
@@ -322,6 +323,7 @@ Finds items that exist only on the upstream of the current branch, without touch
 ```rust
 pub fn load(config: &Config) -> Result<Option<RemoteItems>>            // Never uses the network
 pub fn fetch(config: &Config, timeout: Duration) -> Result<()>         // Never asks for credentials
+pub fn mirror_config(config: &Config, path: &Path) -> Option<Config>   // The mirror a file is in
 ```
 
 - **Mirror** — The upstream's stack is written to `<git dir>/queuestack/remote/<commit>/<stack>/`, once per commit and write-protected. `<stack>` is the path of the stack in the repo with `/` as `%2F`, as a repo can contain several projects. `RemoteItems::config` has the mirror as stack, so `walk_items()`, `derive_category()` etc. work with it. Mirrors of other commits are deleted after 10 minutes without use. Attachments in Git LFS are pointer files.
@@ -446,11 +448,11 @@ Each command is a separate file with an `execute()` function:
 ```rust
 // src/commands/list.rs
 fn execute_items(options: &ListOptions, config: &Config) -> Result<()> {
-    let mut items = collect_items(config, options.status, &options.criteria());
+    let mut items = collect_items(config, options.source, options.status, &options.criteria())?;
     sort_items(&mut items, options.sort);
 
     if !options.interactive.should_run(config) {
-        return ui::print_paths(&items, config);
+        return print_paths(&items, options.source, config);
     }
     // Interactive: TUI selection
 }

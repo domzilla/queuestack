@@ -1,7 +1,7 @@
 //! # Remote Items Tests
 //!
-//! Tests for finding the items that exist only on the upstream, and for fetching. The remote is a
-//! bare repo in a temp directory.
+//! Tests for finding the items that exist only on the upstream, for fetching, and for the commands
+//! that list these items or get one of them. The remote is a bare repo in a temp directory.
 //!
 //! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
@@ -17,9 +17,10 @@ use std::{
 };
 
 use common::{
-    commit_all, create_test_item, git, isolate_git, make_item_content, setup_test_env,
-    write_test_item, RemoteEnv,
+    commit_all, create_test_item, git, isolate_git, make_item_content, qs_cmd, qs_stdout,
+    setup_test_env, setup_test_env_non_interactive, write_test_item, RemoteEnv, TestEnv,
 };
+use predicates::prelude::*;
 use queuestack::{
     storage::{
         self,
@@ -735,4 +736,335 @@ fn test_hanging_fetch_is_ended() {
         assert!(Instant::now() < deadline, "ssh is still running");
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+// =============================================================================
+// Commands
+// =============================================================================
+
+/// Creates a project with items of every kind on the remote, which are fetched, but not pulled
+fn setup_remote_items() -> RemoteEnv {
+    let remote = RemoteEnv::new(|stack| {
+        add_item(stack, "260101-AAA", "Known Task");
+        add_item(stack, "260102-BBB", "Finished Task");
+    });
+    let stack = remote.teammate().join("queuestack");
+    let path = add_item_with_status(&stack, "260103-CCC", "Open Task", "open", Some("bugs"));
+    let content = fs::read_to_string(&path).unwrap();
+    let content = content
+        .replace("Test User", "Alice")
+        .replace("  - label", "  - urgent")
+        .replace("2026-01-09", "2026-01-10")
+        .replace("Test item body", "Details");
+    fs::write(&path, content).unwrap();
+    remote.teammate_qs(&[
+        "attachments",
+        "add",
+        "--id",
+        "260103-CCC",
+        "other.txt",
+        "https://example.com",
+    ]);
+    add_item(&stack, "260104-DDD", "Another Task");
+    let archive = stack.join(".archive");
+    add_item_with_status(&archive, "260105-EEE", "Old Task", "closed", Some("bugs"));
+    let templates = stack.join(".templates");
+    add_item_with_status(&templates, "260106-FFF", "Bug Report", "template", None);
+    add_item_with_status(
+        &templates,
+        "260107-GGG",
+        "Idea",
+        "template",
+        Some("features"),
+    );
+    remote.teammate_qs(&["close", "--id", "260102-BBB"]);
+    remote.push();
+    remote.plain_fetch();
+    remote
+}
+
+/// Runs a command that prints paths and returns the IDs in the filenames
+fn listed_ids(env: &TestEnv, args: &[&str]) -> Vec<String> {
+    let output = qs_stdout(env, &[args, &["--no-interactive"]].concat());
+    output
+        .lines()
+        .map(|line| {
+            let name = Path::new(line).file_name().unwrap().to_str().unwrap();
+            name.chars().take("260101-AAA".len()).collect()
+        })
+        .collect()
+}
+
+/// Returns the path of a remote item, as printed for scripts
+fn listed_path(env: &TestEnv, args: &[&str]) -> String {
+    let output = qs_stdout(env, &[args, &["--no-interactive"]].concat());
+    let mut lines = output.lines();
+    let path = lines.next().unwrap().to_string();
+    assert_eq!(lines.next(), None);
+    path
+}
+
+#[test]
+fn test_list_remote() {
+    let remote = setup_remote_items();
+    let list = |args: &[&str]| listed_ids(&remote.env, &[&["list", "--remote"], args].concat());
+
+    assert_eq!(list(&[]), ["260103-CCC", "260104-DDD"]);
+    assert_eq!(list(&["--closed"]), ["260102-BBB", "260105-EEE"]);
+    assert_eq!(list(&["--templates"]), ["260106-FFF", "260107-GGG"]);
+}
+
+#[test]
+fn test_list_remote_with_filters() {
+    let remote = setup_remote_items();
+    let list = |args: &[&str]| listed_ids(&remote.env, &[&["list", "--remote"], args].concat());
+
+    assert_eq!(list(&["--label", "urgent"]), ["260103-CCC"]);
+    assert_eq!(list(&["--author", "alice"]), ["260103-CCC"]);
+    assert_eq!(list(&["--category", "bugs"]), ["260103-CCC"]);
+    assert_eq!(list(&["--category", "uncategorized"]), ["260104-DDD"]);
+    assert_eq!(list(&["--closed", "--category", "bugs"]), ["260105-EEE"]);
+    assert_eq!(
+        list(&["--templates", "--category", "features"]),
+        ["260107-GGG"]
+    );
+    assert_eq!(list(&["--sort", "title"]), ["260104-DDD", "260103-CCC"]);
+    assert_eq!(list(&["--sort", "date"]), ["260103-CCC", "260104-DDD"]);
+}
+
+#[test]
+fn test_search_remote() {
+    let remote = setup_remote_items();
+    let search = |args: &[&str]| listed_ids(&remote.env, &[&["search", "--remote"], args].concat());
+
+    assert_eq!(search(&["task"]), ["260103-CCC", "260104-DDD"]);
+    assert_eq!(search(&["open"]), ["260103-CCC"]);
+    assert_eq!(search(&["task", "--closed"]), ["260102-BBB", "260105-EEE"]);
+    assert_eq!(search(&["details", "--full-text"]), ["260103-CCC"]);
+    for query in ["details", "known"] {
+        qs_cmd(&remote.env)
+            .args(["search", query, "--remote", "--no-interactive"])
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains("No items found"));
+    }
+}
+
+#[test]
+fn test_remote_items_are_only_listed_with_flag() {
+    let remote = setup_remote_items();
+    let env = &remote.env;
+
+    assert_eq!(listed_ids(env, &["list"]), ["260101-AAA", "260102-BBB"]);
+    assert_eq!(
+        listed_ids(env, &["search", "task"]),
+        ["260101-AAA", "260102-BBB"]
+    );
+    for args in [["list", "--closed"], ["list", "--templates"]] {
+        let output = qs_stdout(env, &[&args[..], &["--no-interactive"]].concat());
+        assert!(!output.contains(".md"), "{output}");
+    }
+    let labels = qs_stdout(env, &["list", "--labels", "--no-interactive"]);
+    assert_eq!(labels, "label\n");
+}
+
+#[test]
+fn test_remote_flags_that_do_not_fit() {
+    let env = setup_test_env();
+    for args in [
+        &["list", "--fetch"][..],
+        &["search", "task", "--fetch"],
+        &["list", "--remote", "--labels"],
+        &["list", "--remote", "--categories"],
+        &["list", "--remote", "--meta", "--id", "26"],
+        &["list", "--remote", "--attachments", "--id", "26"],
+    ] {
+        qs_cmd(&env).args(args).assert().code(2);
+    }
+}
+
+#[test]
+fn test_list_and_search_with_fetch() {
+    for args in [&["list", "--remote"][..], &["search", "new", "--remote"]] {
+        let remote = RemoteEnv::new(|_| {});
+        add_item(&remote.teammate().join("queuestack"), "260101-AAA", "New");
+        remote.push();
+
+        qs_cmd(&remote.env)
+            .args(args)
+            .assert()
+            .stdout(predicate::str::contains(".md").not());
+        let with_fetch = [args, &["--fetch"]].concat();
+        assert_eq!(listed_ids(&remote.env, &with_fetch), ["260101-AAA"]);
+        assert_eq!(listed_ids(&remote.env, args), ["260101-AAA"]);
+    }
+}
+
+#[test]
+fn test_list_and_search_with_failing_fetch() {
+    let remote = setup_remote_items();
+    let missing = remote.teammate().join("missing.git");
+    git(
+        remote.env.project_path(),
+        &["remote", "set-url", "origin", missing.to_str().unwrap()],
+    );
+
+    for args in [&["list", "--remote"][..], &["search", "task", "--remote"]] {
+        qs_cmd(&remote.env)
+            .args(args)
+            .arg("--fetch")
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains("missing.git"));
+        assert_eq!(listed_ids(&remote.env, args), ["260103-CCC", "260104-DDD"]);
+    }
+}
+
+#[test]
+fn test_list_and_search_without_upstream() {
+    let assert_empty = |env: &TestEnv| {
+        assert_eq!(
+            qs_stdout(env, &["list", "--remote", "--fetch"]),
+            "No items found.\n"
+        );
+        qs_cmd(env)
+            .args(["search", "task", "--remote", "--fetch"])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("No items found"));
+    };
+
+    let env = setup_test_env_non_interactive();
+    isolate_git();
+    assert_empty(&env);
+
+    git(env.project_path(), &["init", "--quiet"]);
+    assert_empty(&env);
+}
+
+#[test]
+fn test_details_of_remote_item() {
+    let remote = setup_remote_items();
+    let env = &remote.env;
+    let path = listed_path(env, &["list", "--remote", "--category", "bugs"]);
+
+    let meta = qs_stdout(env, &["list", "--meta", "--file", &path]);
+    assert!(meta.starts_with("id: 260103-CCC\n"), "{meta}");
+    assert!(meta.contains("\ncategory: bugs\n"), "{meta}");
+    assert_eq!(
+        qs_stdout(env, &["list", "--attachments", "--file", &path]),
+        "1-other.txt\nhttps://example.com\n"
+    );
+
+    let path = listed_path(env, &["search", "another", "--remote"]);
+    let meta = qs_stdout(env, &["list", "--meta", "--file", &path]);
+    assert!(!meta.contains("category"), "{meta}");
+}
+
+/// Returns the paths and contents of all files in a directory
+fn read_tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .map(|entry| entry.unwrap().into_path())
+        .map(|path| (path.clone(), fs::read(path).unwrap_or_default()))
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn test_remote_items_cannot_be_changed() {
+    let remote = setup_remote_items();
+    let env = &remote.env;
+    let project = env.project_path();
+    let open = listed_path(env, &["list", "--remote", "--category", "bugs"]);
+    let closed = listed_path(env, &["search", "old", "--remote", "--closed"]);
+    let closed_on_remote = listed_path(env, &["search", "finished", "--remote", "--closed"]);
+
+    // The same file, but not spelled like in the output
+    let canonical_project = project.canonicalize().unwrap();
+    let relative = Path::new(&open)
+        .canonicalize()
+        .unwrap()
+        .strip_prefix(canonical_project)
+        .unwrap()
+        .to_path_buf();
+    let relative = format!("queuestack/../{}", relative.display());
+
+    let mirrors = read_tree(&mirrors_dir(project));
+    let stack = read_tree(&env.stack_path());
+    for args in [
+        &["update", "--title", "Changed", "--file", &open][..],
+        &["update", "--category", "other", "--file", &open],
+        &["update", "--label", "new", "--file", &relative],
+        &["update", "--label", "new", "--file", &closed_on_remote],
+        &["close", "--file", &open],
+        &["close", "--file", &relative],
+        &["reopen", "--file", &closed],
+        &["reopen", "--file", &closed_on_remote],
+        &["attachments", "add", "--file", &open, "other.txt"],
+        &["attachments", "remove", "--file", &open, "1"],
+    ] {
+        qs_cmd(env)
+            .args(args)
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains("pulled"));
+    }
+    assert_eq!(read_tree(&mirrors_dir(project)), mirrors);
+    assert_eq!(read_tree(&env.stack_path()), stack);
+
+    // The local item with the same ID stays editable
+    qs_cmd(env)
+        .args(["close", "--id", "260102-BBB"])
+        .assert()
+        .success();
+}
+
+/// The mirror of a worktree isn't in the git directory of the main one
+#[test]
+fn test_remote_item_of_other_worktree_cannot_be_changed() {
+    let remote = setup_remote_items();
+    let dir = tempfile::tempdir().unwrap();
+    let worktree = dir.path().join("worktree");
+    let path = worktree.to_str().unwrap();
+    let project = remote.env.project_path();
+    git(
+        project,
+        &["worktree", "add", "--quiet", "-b", "linked", path],
+    );
+    git(&worktree, &["branch", "--quiet", "-u", "origin/main"]);
+
+    let output = qs_cmd(&remote.env)
+        .current_dir(&worktree)
+        .args(["list", "--remote", "--category", "bugs"])
+        .assert()
+        .success();
+    let path = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    assert!(Path::new(path.trim()).is_absolute());
+
+    qs_cmd(&remote.env)
+        .args(["close", "--file", path.trim()])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("pulled"));
+    assert!(Path::new(path.trim()).exists());
+}
+
+/// The path looks similar to the one of a mirror
+#[test]
+fn test_category_called_remote() {
+    let env = setup_test_env();
+    let path = create_test_item(&env, "260101-AAA", "Task", "open", &[], Some("remote"));
+    let path = path.to_str().unwrap();
+
+    let meta = qs_stdout(&env, &["list", "--meta", "--file", path]);
+    assert!(meta.contains("\ncategory: remote\n"), "{meta}");
+    qs_cmd(&env)
+        .args(["close", "--file", path])
+        .assert()
+        .success();
 }

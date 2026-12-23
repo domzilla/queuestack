@@ -28,7 +28,8 @@ pub fn execute_reopen(id: Option<String>, file: Option<PathBuf>) -> Result<()> {
 
 fn change_status(id: Option<String>, file: Option<PathBuf>, status: Status) -> Result<()> {
     let config = Config::load()?;
-    let LoadedItem { path, mut item } = ItemRef::from_options(id, file)?.resolve(&config)?;
+    let LoadedItem { path, mut item } =
+        ItemRef::from_options(id, file)?.resolve_for_change(&config)?;
 
     if item.status() == status {
         bail!("Item '{}' is already {status}", item.id());

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `list --remote` and `search --remote` show items that were pushed by others, but not pulled yet. With `--closed`, they also show items that were closed on the remote, but are still open locally.
+- `--fetch` updates the remote items first, without ever asking for credentials. Run `qs setup` again to complete the new options in your shell.
+
 ### Changed
 - `close` and `reopen` now refuse templates and items outside of the project.
 - Categories can no longer have the name of the archive or template directory.

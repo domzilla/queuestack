@@ -39,7 +39,7 @@ pub fn execute(args: UpdateArgs) -> Result<()> {
 
     let config = Config::load()?;
     let LoadedItem { path, mut item } =
-        ItemRef::from_options(args.id, args.file)?.resolve(&config)?;
+        ItemRef::from_options(args.id, args.file)?.resolve_for_change(&config)?;
 
     let mut changed = false;
 
