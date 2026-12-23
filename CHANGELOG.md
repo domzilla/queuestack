@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `list --remote` and `search --remote` show items that were pushed by others, but not pulled yet. With `--closed`, they also show items that were closed on the remote, but are still open locally.
 - `--fetch` updates the remote items first, without ever asking for credentials. Run `qs setup` again to complete the new options in your shell.
+- Interactive lists and `search` also show items that aren't pulled yet, and mark local items that were closed on the remote.
+- `r` in the item list reloads local and remote items. The list also does this by itself every minute.
 
 ### Changed
 - `close` and `reopen` now refuse templates and items outside of the project.

@@ -7,7 +7,9 @@
 
 use anyhow::{anyhow, bail, Result};
 
-use super::list::{collect_items, print_paths, sort_items, SortBy, Source, StatusFilter};
+use super::list::{
+    collect_items, load_remote, print_paths, sort_items, SortBy, Source, StatusFilter,
+};
 use crate::{
     config::Config,
     item::{matches_query, FilterCriteria},
@@ -41,8 +43,11 @@ pub fn execute(args: &SearchArgs) -> Result<()> {
     } else {
         StatusFilter::Open
     };
-    let mut items = collect_items(&config, args.source, status, &FilterCriteria::default())?;
-    items.retain(|item| matches_query(item, &args.query, args.full_text));
+    let should_run = args.interactive.should_run(&config);
+    let remote = load_remote(&config, args.source, should_run)?;
+    let criteria = FilterCriteria::default();
+    let mut items = collect_items(&config, args.source, status, &criteria, remote.as_ref());
+    items.retain(|listed| matches_query(&listed.item, &args.query, args.full_text));
     sort_items(&mut items, SortBy::Id);
 
     if items.is_empty() {
@@ -53,11 +58,11 @@ pub fn execute(args: &SearchArgs) -> Result<()> {
         return print_paths(&items, args.source, &config);
     }
 
-    if let [item] = items.as_slice() {
-        return ui::open_item_in_editor(item, &config);
+    if let [listed] = items.as_slice() {
+        return ui::open_item_in_editor(&listed.item, &config);
     }
 
-    if !args.interactive.should_run(&config) {
+    if !should_run {
         bail!(
             "Multiple items found ({}) but not running in a terminal. Use --no-interactive to list them.",
             items.len()
@@ -67,5 +72,5 @@ pub fn execute(args: &SearchArgs) -> Result<()> {
     let Some(selection) = ui::select_item("Select an item", &items, &config, true)? else {
         return Ok(());
     };
-    ui::open_item_in_editor(&items[selection], &config)
+    ui::open_item_in_editor(&items[selection].item, &config)
 }

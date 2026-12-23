@@ -23,6 +23,9 @@ pub const UI_COL_ID_WIDTH: usize = 15;
 /// Column width for status in list display.
 pub const UI_COL_STATUS_WIDTH: usize = 6;
 
+/// Column width for the relation to the remote in list display.
+pub const UI_COL_REMOTE_WIDTH: usize = 6;
+
 // =============================================================================
 // Item Format
 // =============================================================================
@@ -83,6 +86,9 @@ pub const MIRROR_DIR: &str = "queuestack/remote";
 
 /// Timeout for fetching. Has to be shorter than the minute between automatic fetches.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Time between automatic fetches while a list is open.
+pub const FETCH_INTERVAL: Duration = Duration::from_secs(60);
 
 // =============================================================================
 // Shell Completion Paths

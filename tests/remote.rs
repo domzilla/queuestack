@@ -22,9 +22,14 @@ use common::{
 };
 use predicates::prelude::*;
 use queuestack::{
+    commands::{
+        list::{collect_items, load_remote, sort_items},
+        SortBy, Source, StatusFilter,
+    },
+    item::FilterCriteria,
     storage::{
         self,
-        remote::{self, RemoteItems},
+        remote::{self, BackgroundFetch, Origin, RemoteItems},
     },
     Config, Item,
 };
@@ -644,6 +649,31 @@ fn test_parallel_fetches() {
     }
 }
 
+#[test]
+fn test_background_fetch() {
+    let remote = RemoteEnv::new(|_| {});
+    add_item(&remote.teammate().join("queuestack"), "260101-AAA", "New");
+    remote.push();
+
+    let fetch = BackgroundFetch::start(&Config::load().unwrap(), TIMEOUT).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    let result = loop {
+        if let Some(result) = fetch.result() {
+            break result;
+        }
+        assert!(Instant::now() < deadline, "the fetch is still running");
+        thread::sleep(Duration::from_millis(10));
+    };
+    result.unwrap();
+    assert_eq!(loaded_ids()[0], ["260101-AAA"]);
+
+    git(
+        remote.env.project_path(),
+        &["branch", "--quiet", "--unset-upstream"],
+    );
+    assert!(BackgroundFetch::start(&Config::load().unwrap(), TIMEOUT).is_none());
+}
+
 /// Lets the project use a script instead of `ssh`
 fn set_ssh_script(remote: &RemoteEnv, script: &str) {
     let path = remote.env.home_dir.path().join("fake-ssh");
@@ -867,6 +897,57 @@ fn test_remote_items_are_only_listed_with_flag() {
     }
     let labels = qs_stdout(env, &["list", "--labels", "--no-interactive"]);
     assert_eq!(labels, "label\n");
+}
+
+#[test]
+fn test_interactive_lists_include_remote_items() {
+    let _remote = setup_remote_items();
+    let config = Config::load().unwrap();
+    let listed = |source, status| {
+        let remote = load_remote(&config, source, true).unwrap();
+        let criteria = FilterCriteria::default();
+        let mut items = collect_items(&config, source, status, &criteria, remote.as_ref());
+        sort_items(&mut items, SortBy::Id);
+        items
+            .iter()
+            .map(|listed| (listed.item.id().to_string(), listed.origin))
+            .collect::<Vec<_>>()
+    };
+    let expected = |items: &[(&str, Origin)]| {
+        let items = items.iter();
+        items
+            .map(|&(id, origin)| (id.to_string(), origin))
+            .collect::<Vec<_>>()
+    };
+
+    let remote_only = Source::Remote { fetch: false };
+    assert_eq!(
+        listed(Source::Local, StatusFilter::Open),
+        expected(&[
+            ("260101-AAA", Origin::Local),
+            ("260102-BBB", Origin::ClosedOnRemote),
+            ("260103-CCC", Origin::Remote),
+            ("260104-DDD", Origin::Remote),
+        ])
+    );
+    assert_eq!(
+        listed(Source::Local, StatusFilter::Closed),
+        expected(&[("260105-EEE", Origin::Remote)])
+    );
+    assert_eq!(
+        listed(remote_only, StatusFilter::Open),
+        expected(&[
+            ("260103-CCC", Origin::Remote),
+            ("260104-DDD", Origin::Remote)
+        ])
+    );
+    assert_eq!(
+        listed(remote_only, StatusFilter::Closed),
+        expected(&[
+            ("260102-BBB", Origin::Remote),
+            ("260105-EEE", Origin::Remote)
+        ])
+    );
 }
 
 #[test]

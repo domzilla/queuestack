@@ -1,28 +1,35 @@
 //! # Item Actions
 //!
 //! Interactive list of items with a popup menu for quick actions like View, Edit, Close/Reopen,
-//! and Delete. Also supports filtering by search query, labels, and category.
+//! and Delete. Also supports filtering by search query, labels, and category. While it's open, the
+//! items are updated from disk and from the remote.
 //!
 //! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
-use anyhow::Result;
+use anyhow::{Error, Result};
 use crossterm::event::KeyCode;
 use ratatui::{
     layout::{Constraint, Layout},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Paragraph, Wrap},
     Frame,
 };
+use unicode_width::UnicodeWidthStr;
 
 use super::{bordered, prompt_box, select_help};
 use crate::{
     config::Config,
-    item::{matches_filter, FilterCriteria, Item, Status},
-    storage::{self, Vocabulary},
+    constants::{FETCH_INTERVAL, FETCH_TIMEOUT, NO_ITEMS_MESSAGE},
+    item::{matches_filter, FilterCriteria, Status},
+    storage::{
+        self,
+        remote::{BackgroundFetch, ListedItem, Origin},
+        Vocabulary,
+    },
     tui::{
         event::TuiEvent,
         run,
@@ -32,7 +39,7 @@ use crate::{
         },
         AppResult, TuiApp,
     },
-    ui::{item_header, item_row},
+    ui::ItemColumns,
 };
 
 /// Actions that can be performed on an item.
@@ -58,11 +65,64 @@ enum MenuAction {
     Cancel,
 }
 
+/// Which actions the popup menu offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuKind {
+    Open,
+    Archived,
+    /// The file is a copy that must not be changed
+    Remote,
+}
+
 /// An item in the list.
 struct Entry {
-    item: Item,
+    listed: ListedItem,
     category: Option<String>,
     row: String,
+}
+
+impl Entry {
+    fn target(&self) -> Target {
+        let ListedItem { item, origin } = &self.listed;
+        Target {
+            id: item.id().to_string(),
+            path: item.path.clone().unwrap_or_default(),
+            menu_kind: match (origin, item.status()) {
+                (Origin::Remote, _) => MenuKind::Remote,
+                (_, Status::Open) => MenuKind::Open,
+                _ => MenuKind::Archived,
+            },
+        }
+    }
+}
+
+/// Refers to an item, also after the entries were replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Target {
+    id: String,
+    path: PathBuf,
+    menu_kind: MenuKind,
+}
+
+impl Target {
+    /// Finds the entry that is still the same item with the same actions.
+    ///
+    /// The ID isn't enough for local files, as it can be in several of them. The path of a remote
+    /// item changes with every commit, so its ID has to do if it's unique.
+    fn find<'a>(&self, entries: &'a [Entry]) -> Option<&'a Entry> {
+        if let Some(entry) = entries.iter().find(|entry| entry.target() == *self) {
+            return Some(entry);
+        }
+        if self.menu_kind != MenuKind::Remote {
+            return None;
+        }
+
+        let mut same_id = entries.iter().filter(|entry| {
+            let current = entry.target();
+            current.menu_kind == MenuKind::Remote && current.id == self.id
+        });
+        same_id.next().filter(|_| same_id.next().is_none())
+    }
 }
 
 /// Screen state.
@@ -71,16 +131,27 @@ enum ScreenState {
     Browsing,
     /// Showing the action popup for an item.
     ShowingPopup {
-        path: PathBuf,
+        target: Target,
         menu: ActionMenu<MenuAction>,
     },
     /// Showing the filter overlay.
     ShowingFilter { overlay: Box<FilterOverlay> },
 }
 
+/// A running fetch.
+struct ActiveFetch {
+    fetch: BackgroundFetch,
+    /// Whether the user asked for it and wants to know if it fails
+    is_manual: bool,
+}
+
 /// Item selection screen with action popup and filter support.
-struct ItemActionScreen {
+struct ItemActionScreen<'a, F> {
+    config: &'a Config,
+    /// Loads the items, and the error if the remote ones are missing
+    load: F,
     entries: Vec<Entry>,
+    columns: ItemColumns,
     /// Indices into `entries` that match the current filter
     filtered_indices: Vec<usize>,
     criteria: FilterCriteria,
@@ -90,63 +161,158 @@ struct ItemActionScreen {
     list: SelectList,
     prompt: String,
     state: ScreenState,
+    active_fetch: Option<ActiveFetch>,
+    /// When to refresh automatically
+    next_refresh: Instant,
+    /// Message shown until the user refreshes or opens a popup, or a fetch succeeds
+    notice: Option<String>,
 }
 
-impl ItemActionScreen {
-    fn new(prompt: &str, items: Vec<Item>, config: &Config, vocabulary: Vocabulary) -> Self {
-        let entries = items
+impl<'a, F: Fn() -> (Vec<ListedItem>, Option<Error>)> ItemActionScreen<'a, F> {
+    fn new(prompt: &str, items: Vec<ListedItem>, config: &'a Config, load: F) -> Self {
+        let mut screen = Self {
+            config,
+            load,
+            entries: Vec::new(),
+            columns: ItemColumns::new(&items, true),
+            filtered_indices: Vec::new(),
+            criteria: FilterCriteria::default(),
+            vocabulary: Vocabulary::default(),
+            list: SelectList::new(Vec::<String>::new()),
+            prompt: prompt.to_string(),
+            state: ScreenState::Browsing,
+            active_fetch: None,
+            next_refresh: Instant::now(),
+            notice: None,
+        };
+        screen.set_items(items);
+        screen
+    }
+
+    /// Replace the items, keeping the selection and the filter.
+    fn set_items(&mut self, items: Vec<ListedItem>) {
+        let old_index = self.list.selected_index().unwrap_or_default();
+        let old_target = self.selected_entry().map(Entry::target);
+
+        self.vocabulary = Vocabulary::new(self.config, &items);
+        self.columns = ItemColumns::new(&items, true);
+        self.entries = items
             .into_iter()
-            .map(|item| {
-                let category = storage::item_category(config, &item);
-                let row = item_row(&item, category.as_deref(), true);
+            .map(|listed| {
+                let category = storage::item_category(self.config, &listed.item);
+                let row = self.columns.row(&listed, category.as_deref());
                 Entry {
-                    item,
+                    listed,
                     category,
                     row,
                 }
             })
             .collect();
+        let rows = self.filter_entries();
 
-        let mut screen = Self {
-            entries,
-            filtered_indices: Vec::new(),
-            criteria: FilterCriteria::default(),
-            vocabulary,
-            list: SelectList::new(Vec::<String>::new()),
-            prompt: prompt.to_string(),
-            state: ScreenState::Browsing,
+        let position = |is_match: &dyn Fn(&Target, &Target) -> bool| {
+            let old = old_target.as_ref()?;
+            self.filtered_indices
+                .iter()
+                .position(|&i| is_match(&self.entries[i].target(), old))
         };
-        screen.apply_filter();
-        screen
+        let selected = position(&|new, old| new.id == old.id && new.path == old.path)
+            .or_else(|| position(&|new, old| new.id == old.id))
+            .or_else(|| Some(old_index.min(rows.len().checked_sub(1)?)));
+        self.list.set_items(rows, selected);
     }
 
-    /// Update `filtered_indices` and rebuild the list.
-    fn apply_filter(&mut self) {
+    /// Update `filtered_indices` and return the rows of these entries.
+    fn filter_entries(&mut self) -> Vec<String> {
         self.filtered_indices = (0..self.entries.len())
             .filter(|&i| {
-                let Entry { item, category, .. } = &self.entries[i];
-                matches_filter(item, &self.criteria, category.as_deref())
+                let Entry {
+                    listed, category, ..
+                } = &self.entries[i];
+                matches_filter(&listed.item, &self.criteria, category.as_deref())
             })
             .collect();
 
-        let rows = self
-            .filtered_indices
+        self.filtered_indices
             .iter()
             .map(|&i| self.entries[i].row.clone())
-            .collect();
-        self.list = SelectList::new(rows);
+            .collect()
     }
 
-    /// Build popup menu items based on item status.
-    fn build_menu(status: Status) -> ActionMenu<MenuAction> {
-        let is_open = status == Status::Open;
+    /// Change the filter and go back to the top of the list.
+    fn set_criteria(&mut self, criteria: FilterCriteria) {
+        self.criteria = criteria;
+        self.list = SelectList::new(self.filter_entries());
+    }
 
+    fn selected_entry(&self) -> Option<&Entry> {
+        let index = *self.filtered_indices.get(self.list.selected_index()?)?;
+        self.entries.get(index)
+    }
+
+    /// Load the items again, without fetching. Returns `false` if the remote ones are missing.
+    fn reload(&mut self) -> bool {
+        let (items, error) = (self.load)();
+        self.set_items(items);
+        let is_complete = error.is_none();
+        if let Some(error) = error {
+            self.notice = Some(format!("Failed to load remote items: {error:#}"));
+        }
+        is_complete
+    }
+
+    /// Load the items again and fetch in the background, unless a fetch is running.
+    fn refresh(&mut self, is_manual: bool) {
+        if is_manual {
+            self.notice = None;
+        }
+        self.reload();
+
+        if let Some(active) = &mut self.active_fetch {
+            active.is_manual |= is_manual;
+        } else {
+            self.next_refresh = Instant::now() + FETCH_INTERVAL;
+            self.active_fetch = BackgroundFetch::start(self.config, FETCH_TIMEOUT)
+                .map(|fetch| ActiveFetch { fetch, is_manual });
+        }
+    }
+
+    /// Pick up the result of a fetch, or start the next one if it's time.
+    fn handle_tick(&mut self) {
+        let Some(ActiveFetch { fetch, is_manual }) = &self.active_fetch else {
+            if Instant::now() >= self.next_refresh {
+                self.refresh(false);
+            }
+            return;
+        };
+
+        let is_manual = *is_manual;
+        if let Some(result) = fetch.result() {
+            self.active_fetch = None;
+            self.finish_fetch(result, is_manual);
+        }
+    }
+
+    fn finish_fetch(&mut self, result: Result<()>, is_manual: bool) {
+        match result {
+            Ok(()) => {
+                self.notice = None;
+                self.reload();
+            }
+            Err(error) if is_manual => self.notice = Some(format!("Fetch failed: {error:#}")),
+            // Without a network, this would come up every minute
+            Err(_) => {}
+        }
+    }
+
+    /// Build the popup menu for an item.
+    fn build_menu(kind: MenuKind) -> ActionMenu<MenuAction> {
         let mut items = vec![MenuItem::action(
             "View...",
             "open in editor",
             MenuAction::Item(ItemAction::View),
         )];
-        if is_open {
+        if kind == MenuKind::Open {
             items.push(MenuItem::action(
                 "Edit...",
                 "modify via wizard",
@@ -154,50 +320,71 @@ impl ItemActionScreen {
             ));
         }
 
-        items.push(MenuItem::separator());
-        items.push(if is_open {
-            MenuItem::action_colored(
-                "Close",
-                "archive item",
-                Color::Yellow,
-                MenuAction::Item(ItemAction::Close),
-            )
-        } else {
-            MenuItem::action_colored(
-                "Reopen",
-                "restore to active",
-                Color::Green,
-                MenuAction::Item(ItemAction::Reopen),
-            )
-        });
-        items.push(MenuItem::action_colored(
-            "Delete",
-            "move to trash",
-            Color::Red,
-            MenuAction::Item(ItemAction::Delete),
-        ));
+        if kind != MenuKind::Remote {
+            items.push(MenuItem::separator());
+            items.push(if kind == MenuKind::Open {
+                MenuItem::action_colored(
+                    "Close",
+                    "archive item",
+                    Color::Yellow,
+                    MenuAction::Item(ItemAction::Close),
+                )
+            } else {
+                MenuItem::action_colored(
+                    "Reopen",
+                    "restore to active",
+                    Color::Green,
+                    MenuAction::Item(ItemAction::Reopen),
+                )
+            });
+            items.push(MenuItem::action_colored(
+                "Delete",
+                "move to trash",
+                Color::Red,
+                MenuAction::Item(ItemAction::Delete),
+            ));
+        }
 
         items.push(MenuItem::separator());
         items.push(MenuItem::action("Cancel", "ESC", MenuAction::Cancel));
 
-        let title = if is_open {
-            "Actions"
-        } else {
-            "Actions (Archived)"
+        let title = match kind {
+            MenuKind::Open => "Actions",
+            MenuKind::Archived => "Actions (Archived)",
+            MenuKind::Remote => "Actions (Remote)",
         };
         ActionMenu::new(title, items)
     }
 
     /// Open the popup for the currently selected item.
     fn open_popup(&mut self) {
-        let selected = self.list.selected_index();
-        if let Some(&index) = selected.and_then(|i| self.filtered_indices.get(i)) {
-            let item = &self.entries[index].item;
+        if let Some(target) = self.selected_entry().map(Entry::target) {
+            self.notice = None;
             self.state = ScreenState::ShowingPopup {
-                path: item.path.clone().unwrap_or_default(),
-                menu: Self::build_menu(item.status()),
+                menu: Self::build_menu(target.menu_kind),
+                target,
             };
         }
+    }
+
+    /// Complete with an action, unless the item was changed while the popup was open.
+    fn complete(
+        &mut self,
+        action: fn(PathBuf) -> ItemAction,
+        target: &Target,
+    ) -> Option<AppResult<ItemAction>> {
+        let is_complete = self.reload();
+        if let Some(entry) = target.find(&self.entries) {
+            return Some(AppResult::Done(action(entry.target().path)));
+        }
+        // Otherwise, the notice already tells why the item is missing
+        if is_complete || target.menu_kind != MenuKind::Remote {
+            self.notice = Some(format!(
+                "Item {} was moved or deleted in the meantime.",
+                target.id
+            ));
+        }
+        None
     }
 
     /// Handle events while browsing the list.
@@ -215,8 +402,11 @@ impl ItemActionScreen {
                 None
             }
             KeyCode::Char('c') if !self.criteria.is_empty() => {
-                self.criteria = FilterCriteria::default();
-                self.apply_filter();
+                self.set_criteria(FilterCriteria::default());
+                None
+            }
+            KeyCode::Char('r') => {
+                self.refresh(true);
                 None
             }
             _ => match self.list.handle_key(*key) {
@@ -231,13 +421,16 @@ impl ItemActionScreen {
     }
 
     fn render_list(&mut self, frame: &mut Frame) {
-        let [prompt_area, header_area, list_area, help_area] = Layout::vertical([
+        let area = frame.area();
+        let notice = self.notice.as_deref().unwrap_or_default();
+        let [prompt_area, header_area, list_area, notice_area, help_area] = Layout::vertical([
             Constraint::Length(3),
             Constraint::Length(1),
             Constraint::Min(5),
+            Constraint::Length(notice_height(notice, area.width)),
             Constraint::Length(3),
         ])
-        .areas(frame.area());
+        .areas(area);
 
         let filter_active = !self.criteria.is_empty();
         let (prompt, prompt_color) = if filter_active {
@@ -251,16 +444,31 @@ impl ItemActionScreen {
             (self.prompt.clone(), Color::Cyan)
         };
         frame.render_widget(prompt_box(&prompt, prompt_color), prompt_area);
-        frame.render_widget(list_header(&item_header(true)), header_area);
+        if self.active_fetch.is_some() {
+            let fetching = Paragraph::new("Fetching… ").right_aligned();
+            let inner = bordered(prompt_color).inner(prompt_area);
+            frame.render_widget(fetching.style(Color::DarkGray), inner);
+        }
+        frame.render_widget(list_header(&self.columns.header()), header_area);
 
         if self.filtered_indices.is_empty() {
-            let empty = Paragraph::new("No matching items.")
+            let message = if filter_active {
+                "No matching items."
+            } else {
+                NO_ITEMS_MESSAGE
+            };
+            let empty = Paragraph::new(message)
                 .style(Style::default().fg(Color::DarkGray))
                 .block(bordered(Color::Reset));
             frame.render_widget(empty, list_area);
         } else {
             self.list.render(list_area, frame.buffer_mut(), true);
         }
+
+        let notice = Paragraph::new(notice)
+            .wrap(Wrap { trim: true })
+            .style(Color::Red);
+        frame.render_widget(notice, notice_area);
 
         let help_block = bordered(Color::DarkGray);
         let help_inner = help_block.inner(help_area);
@@ -278,22 +486,41 @@ impl ItemActionScreen {
             Span::styled("c", clear_key),
             Span::styled(" Clear  ", clear_text),
             Span::styled("f", key),
-            Span::raw(" Filter"),
+            Span::raw(" Filter  "),
+            Span::styled("r", key),
+            Span::raw(" Refresh"),
         ]);
         frame.render_widget(Paragraph::new(filter_help).right_aligned(), help_inner);
     }
 }
 
-impl TuiApp for ItemActionScreen {
+/// Returns the rows a notice needs. Messages of git can have several lines.
+fn notice_height(notice: &str, width: u16) -> u16 {
+    const MAX_ROWS: u16 = 5;
+
+    let rows: usize = notice
+        .lines()
+        .map(|line| line.width().div_ceil(width.max(1).into()).max(1))
+        .sum();
+    u16::try_from(rows).map_or(MAX_ROWS, |rows| rows.min(MAX_ROWS))
+}
+
+impl<F: Fn() -> (Vec<ListedItem>, Option<Error>)> TuiApp for ItemActionScreen<'_, F> {
     type Output = ItemAction;
 
     fn handle_event(&mut self, event: &TuiEvent) -> Option<AppResult<Self::Output>> {
         match (&mut self.state, event) {
+            (_, TuiEvent::Tick) => {
+                self.handle_tick();
+                None
+            }
             (ScreenState::Browsing, _) => self.handle_browsing(event),
-            (ScreenState::ShowingPopup { path, menu }, TuiEvent::Key(key)) => {
+            (ScreenState::ShowingPopup { target, menu }, TuiEvent::Key(key)) => {
                 match menu.handle_key(*key)? {
                     ActionMenuResult::Selected(MenuAction::Item(action)) => {
-                        Some(AppResult::Done(action(std::mem::take(path))))
+                        let target = target.clone();
+                        self.state = ScreenState::Browsing;
+                        self.complete(action, &target)
                     }
                     ActionMenuResult::Selected(MenuAction::Cancel)
                     | ActionMenuResult::Cancelled => {
@@ -308,8 +535,7 @@ impl TuiApp for ItemActionScreen {
             }
             (ScreenState::ShowingFilter { overlay }, TuiEvent::Key(key)) => {
                 if let FilterOverlayResult::Applied(criteria) = overlay.handle_key(*key)? {
-                    self.criteria = criteria;
-                    self.apply_filter();
+                    self.set_criteria(criteria);
                 }
                 self.state = ScreenState::Browsing;
                 None
@@ -335,12 +561,270 @@ impl TuiApp for ItemActionScreen {
 
 /// Run the item selection screen with action popup and filter support.
 ///
-/// Returns the selected action, or `Ok(None)` if cancelled.
+/// `load` is called to update the items. It returns them, and the error if the remote ones are
+/// missing. Returns the selected action, or `Ok(None)` if cancelled.
 pub fn select_item_with_actions(
     prompt: &str,
-    items: Vec<Item>,
+    items: Vec<ListedItem>,
     config: &Config,
-    vocabulary: Vocabulary,
+    load: impl Fn() -> (Vec<ListedItem>, Option<Error>),
 ) -> Result<Option<ItemAction>> {
-    run(ItemActionScreen::new(prompt, items, config, vocabulary))
+    run(ItemActionScreen::new(prompt, items, config, load))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        fs,
+    };
+
+    use anyhow::anyhow;
+    use chrono::Utc;
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    use tempfile::{tempdir, TempDir};
+
+    use super::*;
+    use crate::{
+        config::set_home_override,
+        constants::{GLOBAL_CONFIG_DIR, GLOBAL_CONFIG_FILENAME},
+        item::{Frontmatter, Item},
+    };
+
+    /// Items that a screen loads, which can be changed while it's open
+    struct Project {
+        /// Deleted at the end
+        _dir: TempDir,
+        config: Config,
+        items: RefCell<Vec<ListedItem>>,
+        /// Why the remote items can't be loaded
+        error: Cell<Option<&'static str>>,
+    }
+
+    impl Project {
+        fn new(items: Vec<ListedItem>) -> Self {
+            let dir = tempdir().unwrap();
+            let config_dir = dir.path().join(GLOBAL_CONFIG_DIR);
+            fs::create_dir_all(&config_dir).unwrap();
+            fs::write(config_dir.join(GLOBAL_CONFIG_FILENAME), "").unwrap();
+            set_home_override(Some(dir.path().to_path_buf()));
+            let config = Config::for_init();
+            set_home_override(None);
+
+            let stack_dir = "queuestack".to_string();
+            let config = config
+                .unwrap()
+                .with_stack(dir.path().to_path_buf(), stack_dir);
+            Self {
+                _dir: dir,
+                config,
+                items: RefCell::new(items),
+                error: Cell::new(None),
+            }
+        }
+
+        fn screen(
+            &self,
+        ) -> ItemActionScreen<'_, impl Fn() -> (Vec<ListedItem>, Option<Error>) + '_> {
+            let items = self.items.borrow().clone();
+            ItemActionScreen::new("", items, &self.config, || {
+                let error = self.error.get().map(Error::msg);
+                (self.items.borrow().clone(), error)
+            })
+        }
+    }
+
+    fn listed(id: &str, path: &str, origin: Origin, label: &str) -> ListedItem {
+        let mut item = Item::new(Frontmatter {
+            id: id.to_string(),
+            title: "Title".to_string(),
+            author: "Test".to_string(),
+            created_at: Utc::now(),
+            status: Status::Open,
+            labels: vec![label.to_string()],
+            attachments: vec![],
+            extra: String::new(),
+        });
+        item.path = Some(PathBuf::from(path));
+        ListedItem { item, origin }
+    }
+
+    fn local(id: &str, label: &str) -> ListedItem {
+        listed(id, &format!("{id}.md"), Origin::Local, label)
+    }
+
+    fn press(screen: &mut impl TuiApp<Output = ItemAction>, code: KeyCode) -> Option<ItemAction> {
+        let event = TuiEvent::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        match screen.handle_event(&event) {
+            Some(AppResult::Done(action)) => Some(action),
+            _ => None,
+        }
+    }
+
+    /// Returns what the popup of an item offers, except for cancelling
+    fn offered_actions(item: ListedItem) -> Vec<ItemAction> {
+        let project = Project::new(vec![item]);
+        let mut actions = Vec::new();
+        for index in 0.. {
+            let mut screen = project.screen();
+            press(&mut screen, KeyCode::Enter);
+            for _ in 0..index {
+                press(&mut screen, KeyCode::Down);
+            }
+            let Some(action) = press(&mut screen, KeyCode::Enter) else {
+                break;
+            };
+            actions.push(action);
+        }
+        actions
+    }
+
+    #[test]
+    fn test_popup_actions() {
+        let path = || PathBuf::from("a.md");
+        let all = [
+            ItemAction::View(path()),
+            ItemAction::Edit(path()),
+            ItemAction::Close(path()),
+            ItemAction::Delete(path()),
+        ];
+        for origin in [Origin::Local, Origin::ClosedOnRemote] {
+            assert_eq!(offered_actions(listed("a", "a.md", origin, "bug")), all);
+        }
+
+        let mut archived = local("a", "bug");
+        archived.item.set_status(Status::Closed);
+        assert_eq!(
+            offered_actions(archived),
+            [
+                ItemAction::View(path()),
+                ItemAction::Reopen(path()),
+                ItemAction::Delete(path())
+            ]
+        );
+
+        for status in [Status::Open, Status::Closed] {
+            let mut remote = listed("a", "a.md", Origin::Remote, "bug");
+            remote.item.set_status(status);
+            assert_eq!(offered_actions(remote), [ItemAction::View(path())]);
+        }
+    }
+
+    #[test]
+    fn test_update_keeps_selection_and_filter() {
+        let project = Project::new(vec![local("b", "bug"), local("c", "ui"), local("d", "bug")]);
+        let mut screen = project.screen();
+        screen.set_criteria(FilterCriteria {
+            labels: vec!["bug".to_string()],
+            ..FilterCriteria::default()
+        });
+        press(&mut screen, KeyCode::Down);
+        let selected_id = |screen: &ItemActionScreen<'_, _>| {
+            let entry = screen.selected_entry();
+            entry.map(|entry| entry.listed.item.id().to_string())
+        };
+        assert_eq!(selected_id(&screen).as_deref(), Some("d"));
+
+        let remote = listed("a", "mirror/a.md", Origin::Remote, "bug");
+        project.items.borrow_mut().insert(0, remote);
+        project.items.borrow_mut().push(local("e", "new"));
+        screen.reload();
+        assert_eq!(selected_id(&screen).as_deref(), Some("d"));
+        assert_eq!(screen.filtered_indices, [0, 1, 3]);
+        assert_eq!(screen.vocabulary.labels, ["bug", "new", "ui"]);
+
+        // The selection stays in place if the item is gone
+        project.items.borrow_mut().remove(3);
+        screen.reload();
+        assert_eq!(selected_id(&screen).as_deref(), Some("b"));
+
+        project.items.borrow_mut().clear();
+        screen.reload();
+        assert_eq!(selected_id(&screen), None);
+
+        project.items.borrow_mut().push(local("f", "bug"));
+        screen.reload();
+        assert_eq!(selected_id(&screen).as_deref(), Some("f"));
+    }
+
+    #[test]
+    fn test_popup_action_after_update() {
+        let action_after = |item: ListedItem, updated: Vec<ListedItem>| {
+            let project = Project::new(vec![item]);
+            let mut screen = project.screen();
+            press(&mut screen, KeyCode::Enter);
+            project.items.replace(updated);
+            screen.reload();
+            press(&mut screen, KeyCode::Enter)
+        };
+        let remote = |path| listed("b", path, Origin::Remote, "bug");
+
+        let action = action_after(local("b", "bug"), vec![local("a", "bug"), local("b", "ui")]);
+        assert_eq!(action, Some(ItemAction::View(PathBuf::from("b.md"))));
+        // The mirror of another commit
+        let action = action_after(remote("1/b.md"), vec![remote("2/b.md")]);
+        assert_eq!(action, Some(ItemAction::View(PathBuf::from("2/b.md"))));
+
+        assert_eq!(
+            action_after(local("b", "bug"), vec![local("a", "bug")]),
+            None
+        );
+        // Another file with the same ID
+        let copy = listed("b", "copy.md", Origin::Local, "bug");
+        assert_eq!(action_after(local("b", "bug"), vec![copy]), None);
+        let mut closed = local("b", "bug");
+        closed.item.set_status(Status::Closed);
+        assert_eq!(action_after(local("b", "bug"), vec![closed]), None);
+    }
+
+    #[test]
+    fn test_popup_action_with_ambiguous_remote_id() {
+        let remote = |path| listed("a", path, Origin::Remote, "bug");
+        let project = Project::new(vec![remote("1/x.md"), remote("1/y.md")]);
+        let open_second = || {
+            let mut screen = project.screen();
+            press(&mut screen, KeyCode::Down);
+            press(&mut screen, KeyCode::Enter);
+            screen
+        };
+
+        let action = press(&mut open_second(), KeyCode::Enter);
+        assert_eq!(action, Some(ItemAction::View(PathBuf::from("1/y.md"))));
+
+        let mut screen = open_second();
+        project
+            .items
+            .replace(vec![remote("2/x.md"), remote("2/y.md")]);
+        assert_eq!(press(&mut screen, KeyCode::Enter), None);
+    }
+
+    #[test]
+    fn test_popup_action_if_remote_items_cannot_be_loaded() {
+        let notice_after = |item: ListedItem| {
+            let project = Project::new(vec![item]);
+            let mut screen = project.screen();
+            press(&mut screen, KeyCode::Enter);
+            project.items.borrow_mut().clear();
+            project.error.set(Some("broken repo"));
+            assert_eq!(press(&mut screen, KeyCode::Enter), None);
+            screen.notice.unwrap()
+        };
+
+        let remote = listed("a", "a.md", Origin::Remote, "bug");
+        assert!(notice_after(remote).contains("broken repo"));
+        // Local items are complete nevertheless
+        assert!(!notice_after(local("a", "bug")).contains("broken repo"));
+    }
+
+    #[test]
+    fn test_only_manual_fetch_shows_error() {
+        let project = Project::new(vec![local("a", "bug")]);
+        let mut screen = project.screen();
+        screen.finish_fetch(Err(anyhow!("offline")), false);
+        assert_eq!(screen.notice, None);
+        screen.finish_fetch(Err(anyhow!("offline")), true);
+        assert!(screen.notice.is_some());
+        screen.finish_fetch(Ok(()), false);
+        assert_eq!(screen.notice, None);
+    }
 }

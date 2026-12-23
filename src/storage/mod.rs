@@ -169,10 +169,10 @@ pub struct Vocabulary {
 
 impl Vocabulary {
     /// Collects the labels and categories of the given items.
-    pub fn new(config: &Config, items: &[Item]) -> Self {
-        let labels: BTreeSet<_> = items.iter().flat_map(Item::labels).cloned().collect();
+    pub fn new<T: AsRef<Item>>(config: &Config, items: &[T]) -> Self {
+        let items = items.iter().map(AsRef::as_ref);
+        let labels: BTreeSet<_> = items.clone().flat_map(Item::labels).cloned().collect();
         let categories: BTreeSet<_> = items
-            .iter()
             .filter_map(|item| item_category(config, item))
             .collect();
 

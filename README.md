@@ -130,11 +130,14 @@ Run `qs <command> --help` for detailed options.
 | `Enter` | Open action menu for selected item |
 | `f` | Open filter overlay |
 | `c` | Clear active filter |
+| `r` | Refresh local and remote items |
 | `Esc` | Cancel / close overlay |
 
 **Filter overlay** (`f`): Filter items by search text, labels, or category.
 
-**Action menu** (`Enter`): Quick actions on the selected item — view, edit, close/reopen, delete.
+**Action menu** (`Enter`): Quick actions on the selected item — view, edit, close/reopen, delete. Remote items can only be viewed.
+
+**Refresh** (`r`): Reloads the local items right away and fetches the [remote ones](#remote-items) in the background. This also happens when the list opens and then every minute. Only a refresh with `r` shows an error if fetching fails.
 
 ### New Item Wizard (`qs new`)
 
@@ -167,7 +170,16 @@ qs search "bug" --no-interactive
 
 ## Remote Items
 
-If the project is in a git repo, `--remote` shows the items on the upstream of the current branch that don't exist locally. Your working tree isn't touched.
+If the project is in a git repo, `qs` can show the items on the upstream of the current branch that don't exist locally. Your working tree isn't touched.
+
+Interactive lists and `search` show them together with the local items. If there are any, a `Remote` column marks them:
+
+| Remote | Meaning |
+|--------|---------|
+| `remote` | Only exists on the remote. You can view it, but have to pull it before you can change it. |
+| `closed` | Your local item is still open, but was closed on the remote |
+
+With `--remote`, only the items from the remote are listed. Scripts need it as well, since `--no-interactive` leaves them out otherwise:
 
 | Command | Shows |
 |---------|-------|
@@ -176,11 +188,11 @@ If the project is in a git repo, `--remote` shows the items on the upstream of t
 | `list --remote --templates` | Templates |
 | `search <query> --remote` | The same items, filtered by the query (also with `--closed` and `--full-text`) |
 
-- Without `--fetch`, the state of the last fetch is used, and the network never is. With `--fetch`, the command fails if fetching does. It never asks for credentials.
+- Without `--fetch`, the state of the last fetch is used. Only an open `qs list` fetches by itself, in the background. With `--fetch`, the command fails if fetching does. It never asks for credentials.
 - `--no-interactive` prints absolute paths to copies in the git directory. They work with `list --meta` and `list --attachments`, but are read-only: pull an item before you change it.
 - Without git or an upstream, there are no remote items.
 
-**Note:** Like `git fetch`, `--fetch` moves the remote-tracking branch (e.g. `origin/main`). That weakens a plain `git push --force-with-lease`, which then also overwrites commits you haven't looked at yet. Use `--force-with-lease=<branch>:<commit>` instead.
+**Note:** Like `git fetch`, `--fetch` and an open `qs list` move the remote-tracking branch (e.g. `origin/main`). That weakens a plain `git push --force-with-lease`, which then also overwrites commits you haven't looked at yet. Use `--force-with-lease=<branch>:<commit>` instead.
 
 ## Storage Format
 

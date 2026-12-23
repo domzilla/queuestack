@@ -72,6 +72,12 @@ impl SelectList {
         self.state.select(Some(index));
     }
 
+    /// Replace the items, keeping the scroll position.
+    pub fn set_items(&mut self, items: Vec<String>, selected: Option<usize>) {
+        self.items = items;
+        self.state.select(selected);
+    }
+
     /// Set which indices are disabled (visible but not selectable).
     #[must_use]
     pub fn with_disabled(mut self, disabled: HashSet<usize>) -> Self {

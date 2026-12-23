@@ -197,7 +197,8 @@ Special modes:\n  \
 --meta          Show metadata/frontmatter for a specific item (requires --id or --file)\n  \
 --templates     List all templates\n\n\
 Remote items:\n  \
---remote lists items that were pushed by others, but not pulled yet. With --closed, it also \
+Interactive lists also show items that were pushed by others, but not pulled yet, and mark them \
+as remote. --remote lists only these. With --closed, it also \
 lists items that were closed on the remote, but are still open locally. --no-interactive prints absolute paths to read-only \
 copies, which have to be pulled before they can be changed.",
         after_help = concat!(
@@ -294,8 +295,9 @@ Search behavior:\n  \
 - Single match: opens the item directly (in interactive mode)\n  \
 - Multiple matches: shows interactive selector or lists results\n  \
 - No matches: returns an error\n\n\
-Use --full-text to also search within the markdown body content, and --remote to search items \
-that were pushed by others, but not pulled yet.",
+Use --full-text to also search within the markdown body content, and --remote to search only \
+items that were pushed by others, but not pulled yet. In interactive mode, these are always \
+included.",
         after_help = concat!(
             h!("Examples:"), "\n  ",
             c!("qs search "), a!("\"login bug\""), "                 Search and select interactively\n  ",

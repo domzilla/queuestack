@@ -69,7 +69,15 @@ pub struct FilterOverlay {
 
 impl FilterOverlay {
     /// Create a new filter overlay with available options.
-    pub fn new(vocabulary: Vocabulary, criteria: &FilterCriteria) -> Self {
+    ///
+    /// Those selected in the criteria are added if they don't exist anymore.
+    pub fn new(mut vocabulary: Vocabulary, criteria: &FilterCriteria) -> Self {
+        if let Some(category) = &criteria.category {
+            if !vocabulary.categories.contains(category) {
+                vocabulary.categories.push(category.clone());
+            }
+        }
+
         let categories = std::iter::once(ALL_CATEGORIES.to_string())
             .chain(vocabulary.categories.iter().cloned())
             .collect();
@@ -270,8 +278,11 @@ mod tests {
         let applied = Some(FilterOverlayResult::Applied(criteria.clone()));
         assert_eq!(press(&mut overlay, KeyCode::Enter), applied);
 
-        let mut overlay = FilterOverlay::new(sample_vocabulary(3), &criteria);
-        assert_eq!(press(&mut overlay, KeyCode::Enter), applied);
+        // Also if there are no such items anymore
+        for vocabulary in [sample_vocabulary(3), Vocabulary::default()] {
+            let mut overlay = FilterOverlay::new(vocabulary, &criteria);
+            assert_eq!(press(&mut overlay, KeyCode::Enter), applied);
+        }
     }
 
     #[test]

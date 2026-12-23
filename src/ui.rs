@@ -7,12 +7,13 @@
 //! Licensed under the MIT License.
 
 use std::{
+    borrow::Borrow,
     fmt::Display,
     io::{BufWriter, IsTerminal, Write},
     path::Path,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use owo_colors::OwoColorize;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -23,11 +24,16 @@ pub use crate::tui::screens::{
 use crate::{
     config::Config,
     constants::{
-        UI_COL_ID_WIDTH, UI_COL_STATUS_WIDTH, UI_LABELS_TRUNCATE_LEN, UI_TITLE_TRUNCATE_LEN,
+        UI_COL_ID_WIDTH, UI_COL_REMOTE_WIDTH, UI_COL_STATUS_WIDTH, UI_LABELS_TRUNCATE_LEN,
+        UI_TITLE_TRUNCATE_LEN,
     },
     editor,
     item::Item,
-    storage::{self, AttachmentResult},
+    storage::{
+        self,
+        remote::{ListedItem, Origin},
+        AttachmentResult,
+    },
 };
 
 // =============================================================================
@@ -77,67 +83,107 @@ impl InteractiveArgs {
 // Item Table
 // =============================================================================
 
-/// Returns the header row for the columns of `item_row`.
-pub fn item_header(shows_status: bool) -> String {
-    format_row(
-        "ID",
-        shows_status.then_some("Status"),
-        "Title",
-        "Labels",
-        "Category",
-    )
+/// The columns of a list: ID | Status (optional) | Remote (optional) | Title | Labels | Category
+#[derive(Debug, Clone, Copy)]
+pub struct ItemColumns {
+    shows_status: bool,
+    shows_remote: bool,
 }
 
-/// Formats an item as columns: ID | Status (optional) | Title | Labels | Category
-pub fn item_row(item: &Item, category: Option<&str>, shows_status: bool) -> String {
-    let status = item.status().to_string();
-    format_row(
-        item.id(),
-        shows_status.then_some(&status),
-        item.title(),
-        &item.labels().join(", "),
-        category.unwrap_or_default(),
-    )
-}
+impl ItemColumns {
+    /// Creates the columns for the given items. `Remote` is left out if it would be empty.
+    pub fn new<T: Borrow<ListedItem>>(items: &[T], shows_status: bool) -> Self {
+        Self {
+            shows_status,
+            shows_remote: items
+                .iter()
+                .any(|item| item.borrow().origin != Origin::Local),
+        }
+    }
 
-fn format_row(id: &str, status: Option<&str>, title: &str, labels: &str, category: &str) -> String {
-    let status = status.map_or_else(String::new, |s| format!(" {s:>UI_COL_STATUS_WIDTH$}"));
-    // Not with a format width, which counts characters: CJK and emoji take two columns
-    let title = pad_to_width(
-        &truncate(title, UI_TITLE_TRUNCATE_LEN),
-        UI_TITLE_TRUNCATE_LEN,
-    );
-    let labels = pad_to_width(
-        &truncate(labels, UI_LABELS_TRUNCATE_LEN),
-        UI_LABELS_TRUNCATE_LEN,
-    );
-    format!("{id:<UI_COL_ID_WIDTH$}{status}  {title}  {labels}  {category}")
+    /// Returns the header row.
+    pub fn header(self) -> String {
+        self.format("ID", "Status", "Remote", "Title", "Labels", "Category")
+    }
+
+    /// Formats an item as a row.
+    pub fn row(self, ListedItem { item, origin }: &ListedItem, category: Option<&str>) -> String {
+        let remote = match origin {
+            Origin::Local => "",
+            Origin::ClosedOnRemote => "closed",
+            Origin::Remote => "remote",
+        };
+        self.format(
+            item.id(),
+            &item.status().to_string(),
+            remote,
+            item.title(),
+            &item.labels().join(", "),
+            category.unwrap_or_default(),
+        )
+    }
+
+    fn format(
+        self,
+        id: &str,
+        status: &str,
+        remote: &str,
+        title: &str,
+        labels: &str,
+        category: &str,
+    ) -> String {
+        let status = if self.shows_status {
+            format!(" {status:>UI_COL_STATUS_WIDTH$}")
+        } else {
+            String::new()
+        };
+        let remote = if self.shows_remote {
+            format!("  {remote:<UI_COL_REMOTE_WIDTH$}")
+        } else {
+            String::new()
+        };
+        // Not with a format width, which counts characters: CJK and emoji take two columns
+        let title = pad_to_width(
+            &truncate(title, UI_TITLE_TRUNCATE_LEN),
+            UI_TITLE_TRUNCATE_LEN,
+        );
+        let labels = pad_to_width(
+            &truncate(labels, UI_LABELS_TRUNCATE_LEN),
+            UI_LABELS_TRUNCATE_LEN,
+        );
+        format!("{id:<UI_COL_ID_WIDTH$}{status}{remote}  {title}  {labels}  {category}")
+    }
 }
 
 /// Interactive selection of an item, shown as columns.
 ///
 /// Returns `Some(index)` if an item was selected, `None` if cancelled.
-pub fn select_item<T: AsRef<Item>>(
+pub fn select_item<T: Borrow<ListedItem>>(
     prompt: &str,
     items: &[T],
     config: &Config,
     shows_status: bool,
 ) -> Result<Option<usize>> {
+    let columns = ItemColumns::new(items, shows_status);
     let options: Vec<String> = items
         .iter()
         .map(|item| {
-            let item = item.as_ref();
-            let category = storage::item_category(config, item);
-            item_row(item, category.as_deref(), shows_status)
+            let item = item.borrow();
+            let category = storage::item_category(config, &item.item);
+            columns.row(item, category.as_deref())
         })
         .collect();
 
-    select_from_list_with_header(prompt, &item_header(shows_status), &options)
+    select_from_list_with_header(prompt, &columns.header(), &options)
 }
 
 /// Opens an item in the editor and prints its relative path.
 pub fn open_item_in_editor(item: &Item, config: &Config) -> Result<()> {
     let path = item.path.as_ref().context("Item has no path")?;
+    // The editor would create it
+    if !path.exists() {
+        bail!("Item doesn't exist anymore: {}", path.display());
+    }
     println!("{}", config.relative_path(path).display());
     editor::open(path, config)
 }
@@ -159,11 +205,11 @@ pub fn print_lines<T: Display>(lines: impl IntoIterator<Item = T>) -> Result<()>
 }
 
 /// Prints the relative paths of items, one per line.
-pub fn print_paths(items: &[Item], config: &Config) -> Result<()> {
+pub fn print_paths<T: AsRef<Item>>(items: &[T], config: &Config) -> Result<()> {
     print_lines(
         items
             .iter()
-            .filter_map(|item| item.path.as_ref())
+            .filter_map(|item| item.as_ref().path.as_ref())
             .map(|path| config.relative_path(path).display().to_string()),
     )
 }

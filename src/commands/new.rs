@@ -14,7 +14,7 @@ use crate::{
     config::Config,
     editor, id,
     item::{normalize_identifier, Frontmatter, Item, Status},
-    storage::{self, AttachmentResult, LoadedItem, Vocabulary},
+    storage::{self, remote::ListedItem, AttachmentResult, LoadedItem, Vocabulary},
     tui::{self, screens::NewItemWizard},
     ui::{self, InteractiveArgs},
 };
@@ -221,12 +221,13 @@ fn copy_template_attachments(
 
 /// Shows the template selection and returns the selected template.
 fn select_template(config: &Config) -> Result<Option<Item>> {
-    let mut templates = storage::load_items(storage::walk_templates(config));
+    let templates = storage::load_items(storage::walk_templates(config));
     if templates.is_empty() {
         bail!("No templates found. Create one with: qs new --as-template \"Template Name\"");
     }
+    let mut templates = ListedItem::combine(templates, vec![], &[]);
     sort_items(&mut templates, SortBy::Id);
 
     let selection = ui::select_item("Select a template", &templates, config, false)?;
-    Ok(selection.map(|index| templates.swap_remove(index)))
+    Ok(selection.map(|index| templates.swap_remove(index).item))
 }

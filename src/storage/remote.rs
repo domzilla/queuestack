@@ -13,10 +13,12 @@ use std::{
     fs::{self, File},
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
     time::{Duration, SystemTime},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use walkdir::WalkDir;
 
 use super::{
@@ -50,6 +52,58 @@ pub struct RemoteItems {
     pub templates: Vec<Item>,
     /// Items that are open locally, but were closed on the upstream since the branches diverged
     pub closed_on_remote: Vec<Item>,
+}
+
+/// How an item relates to the upstream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Exists locally
+    Local,
+    /// Open locally, but closed on the upstream
+    ClosedOnRemote,
+    /// Read-only copy from the upstream
+    Remote,
+}
+
+/// An item in a list that can have both local and remote items.
+#[derive(Debug, Clone)]
+pub struct ListedItem {
+    /// The item
+    pub item: Item,
+    /// Where it comes from
+    pub origin: Origin,
+}
+
+impl ListedItem {
+    /// Combines local items with those that only exist on the upstream.
+    ///
+    /// `closed_on_remote` are the upstream's versions of local items.
+    pub fn combine(
+        local: Vec<Item>,
+        remote_only: Vec<Item>,
+        closed_on_remote: &[Item],
+    ) -> Vec<Self> {
+        let closed_ids: HashSet<&str> = closed_on_remote.iter().map(Item::id).collect();
+        let local = local.into_iter().map(|item| {
+            let origin = if closed_ids.contains(item.id()) {
+                Origin::ClosedOnRemote
+            } else {
+                Origin::Local
+            };
+            Self { item, origin }
+        });
+        let remote_only = remote_only.into_iter().map(|item| Self {
+            item,
+            origin: Origin::Remote,
+        });
+        local.chain(remote_only).collect()
+    }
+}
+
+impl AsRef<Item> for ListedItem {
+    fn as_ref(&self) -> &Item {
+        &self.item
+    }
 }
 
 /// Loads the remote items as of the last fetch. Never uses the network.
@@ -144,17 +198,57 @@ pub fn mirror_config(config: &Config, path: &Path) -> Option<Config> {
 /// Blocks until it's done or the timeout is reached. If the process ends before, so does the
 /// fetch. Does nothing if there is no upstream.
 pub fn fetch(config: &Config, timeout: Duration) -> Result<()> {
+    upstream_remote(config).map_or(Ok(()), |remote| {
+        git::fetch(config.project_root(), &remote, timeout)
+    })
+}
+
+/// Checks if there is an upstream to fetch from. Never uses the network.
+pub fn has_upstream(config: &Config) -> bool {
+    upstream_remote(config).is_some()
+}
+
+/// Returns the name of the remote that the upstream of the current branch is on.
+fn upstream_remote(config: &Config) -> Option<OsString> {
     let root = config.project_root();
     // Unlike `@{upstream}`, this also works if the upstream was never fetched
-    let remote = query(root, &["symbolic-ref", "--quiet", "HEAD"]).and_then(|branch| {
-        let mut command = git::offline(root);
-        command
+    let branch = query(root, &["symbolic-ref", "--quiet", "HEAD"])?;
+    line(
+        git::offline(root)
             .args(["for-each-ref", "--format=%(upstream:remotename)"])
-            .arg(branch);
-        line(&mut command)
-    });
+            .arg(branch),
+    )
+}
 
-    remote.map_or(Ok(()), |remote| git::fetch(root, &remote, timeout))
+/// A fetch on another thread. If the process ends before, so does the fetch.
+#[derive(Debug)]
+pub struct BackgroundFetch(Receiver<Result<()>>);
+
+impl BackgroundFetch {
+    /// Starts to fetch like [`fetch`]. Returns `None` if there is no upstream.
+    pub fn start(config: &Config, timeout: Duration) -> Option<Self> {
+        let remote = upstream_remote(config)?;
+        let config = config.clone();
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let result = git::fetch(config.project_root(), &remote, timeout);
+            if result.is_ok() {
+                // Builds the mirror, so that it's fast when the caller loads the items
+                let _ = load(&config);
+            }
+            sender.send(result)
+        });
+        Some(Self(receiver))
+    }
+
+    /// Returns the result once, or `None` while it's still running.
+    pub fn result(&self) -> Option<Result<()>> {
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(anyhow!("git fetch was interrupted"))),
+        }
+    }
 }
 
 /// Runs a git command and returns the line it prints, or `None` if it fails or prints nothing.

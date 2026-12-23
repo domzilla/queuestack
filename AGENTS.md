@@ -154,7 +154,7 @@ The `--id` and `--file` options are mutually exclusive.
 
 `--remote` lists read-only copies of items in the git directory (see `storage/remote.rs`). `list --meta` and `list --attachments` accept their paths. Commands that change an item have to get it with `ItemRef::resolve_for_change`, which refuses them.
 
-`--fetch` moves the remote-tracking branch, which weakens a plain `git push --force-with-lease`.
+`--fetch` and an open item list (interactive `qs list`) move the remote-tracking branch, which weakens a plain `git push --force-with-lease`.
 
 ## Non-Interactive Output Format
 All non-interactive outputs (`--no-interactive` flag) must be **plain, scriptable, line-separated lists**:

@@ -20,8 +20,8 @@ use crate::{
     item::{matches_filter, FilterCriteria, Item},
     storage::{
         self,
-        remote::{self, RemoteItems},
-        ItemRef, LoadedItem, Vocabulary,
+        remote::{self, ListedItem, RemoteItems},
+        ItemRef, LoadedItem,
     },
     ui::{self, InteractiveArgs, ItemAction},
 };
@@ -104,65 +104,84 @@ impl ListOptions {
     }
 }
 
-/// Loads the open or closed items that match the filter.
+/// Loads the remote items for a list, after fetching them if that's wanted.
 ///
-/// The closed items of the remote include those that are still open locally.
+/// If the list has local items, the remote ones are only added in interactive mode. That they can't
+/// be loaded is no reason to not show the local ones.
+pub fn load_remote(
+    config: &Config,
+    source: Source,
+    is_interactive: bool,
+) -> Result<Option<RemoteItems>> {
+    match source {
+        Source::Remote { fetch } => {
+            if fetch {
+                remote::fetch(config, FETCH_TIMEOUT)?;
+            }
+            remote::load(config)
+        }
+        Source::Local if is_interactive => Ok(remote::load(config).unwrap_or_else(|error| {
+            ui::print_warnings(&[format!("Failed to load remote items: {error:#}")]);
+            None
+        })),
+        Source::Local => Ok(None),
+    }
+}
+
+/// Loads the open or closed items that match the filter, together with the given remote ones.
 pub fn collect_items(
     config: &Config,
     source: Source,
     status: StatusFilter,
     criteria: &FilterCriteria,
-) -> Result<Vec<Item>> {
-    let mut items = match source {
-        Source::Local => match status {
-            StatusFilter::Open => storage::load_items(storage::walk_items(config)),
-            StatusFilter::Closed => storage::load_items(storage::walk_archived(config)),
-        },
-        Source::Remote { fetch } => load_remote(config, fetch, |remote| match status {
-            StatusFilter::Open => remote.open,
-            StatusFilter::Closed => [remote.closed, remote.closed_on_remote].concat(),
-        })?,
+    remote: Option<&RemoteItems>,
+) -> Vec<ListedItem> {
+    let local = match (source, status) {
+        (Source::Local, StatusFilter::Open) => storage::load_items(storage::walk_items(config)),
+        (Source::Local, StatusFilter::Closed) => {
+            storage::load_items(storage::walk_archived(config))
+        }
+        (Source::Remote { .. }, _) => vec![],
     };
+    let (remote_only, closed_on_remote): (Vec<Item>, &[Item]) = match (remote, status, source) {
+        (None, ..) => (vec![], &[]),
+        (Some(remote), StatusFilter::Open, _) => (remote.open.clone(), &remote.closed_on_remote),
+        (Some(remote), StatusFilter::Closed, Source::Local) => (remote.closed.clone(), &[]),
+        // Without the local items, those that are still open would be missing
+        (Some(remote), StatusFilter::Closed, Source::Remote { .. }) => {
+            ([&*remote.closed, &*remote.closed_on_remote].concat(), &[])
+        }
+    };
+
+    let mut items = ListedItem::combine(local, remote_only, closed_on_remote);
     retain_matching(&mut items, config, criteria);
-    Ok(items)
+    items
 }
 
-/// Loads some of the remote items, after fetching them if that's wanted.
-fn load_remote(
-    config: &Config,
-    fetch: bool,
-    select: impl FnOnce(RemoteItems) -> Vec<Item>,
-) -> Result<Vec<Item>> {
-    if fetch {
-        remote::fetch(config, FETCH_TIMEOUT)?;
-    }
-    Ok(remote::load(config)?.map(select).unwrap_or_default())
-}
-
-fn retain_matching(items: &mut Vec<Item>, config: &Config, criteria: &FilterCriteria) {
-    items.retain(|item| {
+fn retain_matching(items: &mut Vec<ListedItem>, config: &Config, criteria: &FilterCriteria) {
+    items.retain(|ListedItem { item, .. }| {
         let category = storage::item_category(config, item);
         matches_filter(item, criteria, category.as_deref())
     });
 }
 
 /// Sorts items in place by the given sort order.
-pub fn sort_items(items: &mut [Item], sort: SortBy) {
+pub fn sort_items(items: &mut [ListedItem], sort: SortBy) {
     match sort {
-        SortBy::Id => items.sort_by(|a, b| a.id().cmp(b.id())),
-        SortBy::Date => items.sort_by_key(|item| Reverse(item.created_at())),
-        SortBy::Title => items.sort_by_key(|item| item.title().to_lowercase()),
+        SortBy::Id => items.sort_by(|a, b| a.item.id().cmp(b.item.id())),
+        SortBy::Date => items.sort_by_key(|listed| Reverse(listed.item.created_at())),
+        SortBy::Title => items.sort_by_key(|listed| listed.item.title().to_lowercase()),
     }
 }
 
 /// Prints the paths of items, one per line.
 ///
 /// Those of remote items are absolute, as the git directory can be outside of the project.
-pub fn print_paths(items: &[Item], source: Source, config: &Config) -> Result<()> {
+pub fn print_paths(items: &[ListedItem], source: Source, config: &Config) -> Result<()> {
     match source {
         Source::Local => ui::print_paths(items, config),
         Source::Remote { .. } => {
-            let paths = items.iter().filter_map(|item| item.path.as_ref());
+            let paths = items.iter().filter_map(|listed| listed.item.path.as_ref());
             ui::print_lines(paths.map(|path| path.display()))
         }
     }
@@ -184,28 +203,32 @@ pub fn execute(options: ListOptions) -> Result<()> {
 
 /// Lists items (default mode).
 fn execute_items(options: &ListOptions, config: &Config) -> Result<()> {
-    let mut items = collect_items(config, options.source, options.status, &options.criteria())?;
-    if items.is_empty() {
+    let ListOptions { source, status, .. } = *options;
+    let criteria = options.criteria();
+    let collect = |remote: Option<RemoteItems>| {
+        let mut items = collect_items(config, source, status, &criteria, remote.as_ref());
+        sort_items(&mut items, options.sort);
+        items
+    };
+
+    let is_interactive = options.interactive.should_run(config);
+    let items = collect(load_remote(config, source, is_interactive)?);
+    // Fetching while the list is open can bring some
+    let can_change = is_interactive && remote::has_upstream(config);
+    if items.is_empty() && !can_change {
         println!("{NO_ITEMS_MESSAGE}");
         return Ok(());
     }
-    sort_items(&mut items, options.sort);
 
-    if !options.interactive.should_run(config) {
-        return print_paths(&items, options.source, config);
+    if !is_interactive {
+        return print_paths(&items, source, config);
     }
 
-    // The action menu would offer to change them
-    if options.source != Source::Local {
-        if let Some(selection) = ui::select_item("Select an item to open", &items, config, true)? {
-            ui::open_item_in_editor(&items[selection], config)?;
-        }
-        return Ok(());
-    }
-
-    let vocabulary = Vocabulary::new(config, &items);
-    if let Some(action) = ui::select_item_with_actions("Select an item", items, config, vocabulary)?
-    {
+    let reload = || match remote::load(config) {
+        Ok(remote) => (collect(remote), None),
+        Err(error) => (collect(None), Some(error)),
+    };
+    if let Some(action) = ui::select_item_with_actions("Select an item", items, config, reload)? {
         handle_item_action(action, config)?;
     }
     Ok(())
@@ -255,19 +278,25 @@ const CATEGORIES: Facet = Facet {
 
 /// Lists all unique values of a facet across items, those with the most open items first.
 fn execute_facet(facet: &Facet, interactive: InteractiveArgs, config: &Config) -> Result<()> {
-    let open_items = storage::load_items(storage::walk_items(config));
-    let closed_items = storage::load_items(storage::walk_archived(config));
+    let is_interactive = interactive.should_run(config);
+    let remote = load_remote(config, Source::Local, is_interactive)?;
+    let collect = |status| {
+        let criteria = FilterCriteria::default();
+        collect_items(config, Source::Local, status, &criteria, remote.as_ref())
+    };
+    let open_items = collect(StatusFilter::Open);
+    let closed_items = collect(StatusFilter::Closed);
 
     let mut open_counts: HashMap<Option<String>, usize> = HashMap::new();
     for value in open_items
         .iter()
-        .flat_map(|item| (facet.values)(item, config))
+        .flat_map(|listed| (facet.values)(&listed.item, config))
     {
         *open_counts.entry(value).or_default() += 1;
     }
     for value in closed_items
         .iter()
-        .flat_map(|item| (facet.values)(item, config))
+        .flat_map(|listed| (facet.values)(&listed.item, config))
     {
         open_counts.entry(value).or_default();
     }
@@ -280,7 +309,7 @@ fn execute_facet(facet: &Facet, interactive: InteractiveArgs, config: &Config) -
     let mut values: Vec<(Option<String>, usize)> = open_counts.into_iter().collect();
     values.sort_by_cached_key(|(value, count)| (Reverse(*count), value.is_none(), value.clone()));
 
-    if !interactive.should_run(config) {
+    if !is_interactive {
         return ui::print_lines(values.iter().filter_map(|(value, _)| value.as_ref()));
     }
 
@@ -298,13 +327,13 @@ fn execute_facet(facet: &Facet, interactive: InteractiveArgs, config: &Config) -
     };
 
     let selected_value = &values[selection].0;
-    let items: Vec<&Item> = open_items
+    let items: Vec<&ListedItem> = open_items
         .iter()
-        .filter(|item| (facet.values)(item, config).contains(selected_value))
+        .filter(|listed| (facet.values)(&listed.item, config).contains(selected_value))
         .collect();
 
     if let Some(selection) = ui::select_item("Select an item to open", &items, config, true)? {
-        ui::open_item_in_editor(items[selection], config)?;
+        ui::open_item_in_editor(&items[selection].item, config)?;
     }
     Ok(())
 }
@@ -350,10 +379,14 @@ fn execute_meta(options: ListOptions, config: &Config) -> Result<()> {
 
 /// Lists all templates.
 fn execute_templates(options: &ListOptions, config: &Config) -> Result<()> {
-    let mut templates = match options.source {
+    let is_interactive = options.interactive.should_run(config);
+    let remote = load_remote(config, options.source, is_interactive)?;
+    let local = match options.source {
         Source::Local => storage::load_items(storage::walk_templates(config)),
-        Source::Remote { fetch } => load_remote(config, fetch, |remote| remote.templates)?,
+        Source::Remote { .. } => vec![],
     };
+    let remote_only = remote.map(|remote| remote.templates).unwrap_or_default();
+    let mut templates = ListedItem::combine(local, remote_only, &[]);
     retain_matching(&mut templates, config, &options.criteria());
 
     if templates.is_empty() {
@@ -362,12 +395,12 @@ fn execute_templates(options: &ListOptions, config: &Config) -> Result<()> {
     }
     sort_items(&mut templates, options.sort);
 
-    if !options.interactive.should_run(config) {
+    if !is_interactive {
         return print_paths(&templates, options.source, config);
     }
 
     if let Some(selection) = ui::select_item("Select a template", &templates, config, false)? {
-        ui::open_item_in_editor(&templates[selection], config)?;
+        ui::open_item_in_editor(&templates[selection].item, config)?;
     }
     Ok(())
 }
