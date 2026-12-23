@@ -9,6 +9,8 @@
 /// Crockford's Base32 alphabet (excludes I, L, O, U for readability)
 const CROCKFORD_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+const ALPHABET_LEN: u64 = CROCKFORD_ALPHABET.len() as u64;
+
 /// Encodes a u64 value into a fixed-width Crockford Base32 string.
 ///
 /// # Arguments
@@ -18,42 +20,22 @@ const CROCKFORD_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// # Returns
 /// A `String` of exactly `width` characters
 pub fn encode(mut value: u64, width: usize) -> String {
-    let mut result = Vec::with_capacity(width);
-
+    let mut digits = Vec::with_capacity(width);
     for _ in 0..width {
-        let idx = (value % 32) as usize;
-        result.push(CROCKFORD_ALPHABET[idx]);
-        value /= 32;
+        digits.push(digit(value));
+        value /= ALPHABET_LEN;
     }
-
-    result.reverse();
-    // SAFETY: CROCKFORD_ALPHABET contains only ASCII characters
-    String::from_utf8(result).expect("Base32 alphabet is valid UTF-8")
+    digits.into_iter().rev().collect()
 }
 
-/// Encodes random bytes into a Crockford Base32 string.
-///
-/// # Arguments
-/// * `bytes` - Random bytes to encode
-/// * `width` - The desired output width
-///
-/// # Returns
-/// A `String` of exactly `width` characters
-pub fn encode_bytes(bytes: &[u8], width: usize) -> String {
-    let mut result = String::with_capacity(width);
+/// Encodes random bytes into a Crockford Base32 string, one character per byte.
+pub fn encode_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|&byte| digit(u64::from(byte))).collect()
+}
 
-    for byte in bytes.iter().take(width) {
-        let idx = (*byte as usize) % 32;
-        result.push(CROCKFORD_ALPHABET[idx] as char);
-    }
-
-    // Pad if needed
-    while result.len() < width {
-        result.push('0');
-    }
-
-    result.truncate(width);
-    result
+/// The character for the lowest digit of a value
+const fn digit(value: u64) -> char {
+    CROCKFORD_ALPHABET[(value % ALPHABET_LEN) as usize] as char
 }
 
 #[cfg(test)]
@@ -67,9 +49,8 @@ mod tests {
 
     #[test]
     fn test_encode_max_seconds() {
-        // 86399 seconds (23:59:59) should fit in 4 chars
-        let result = encode(86399, 4);
-        assert_eq!(result.len(), 4);
+        // 86399 seconds (23:59:59) fit in 4 chars: 2*32^3 + 20*32^2 + 11*32 + 31
+        assert_eq!(encode(86399, 4), "2MBZ");
     }
 
     #[test]
@@ -80,20 +61,7 @@ mod tests {
     }
 
     #[test]
-    fn test_alphabet_excludes_confusing_chars() {
-        let alphabet = String::from_utf8_lossy(CROCKFORD_ALPHABET);
-        assert!(!alphabet.contains('I'));
-        assert!(!alphabet.contains('L'));
-        assert!(!alphabet.contains('O'));
-        assert!(!alphabet.contains('U'));
-    }
-
-    #[test]
     fn test_encode_bytes() {
-        let bytes = [0u8, 1, 2, 31];
-        let result = encode_bytes(&bytes, 4);
-        assert_eq!(result.len(), 4);
-        assert_eq!(&result[0..1], "0");
-        assert_eq!(&result[1..2], "1");
+        assert_eq!(encode_bytes(&[0, 1, 2, 31, 32, 255]), "012Z0Z");
     }
 }

@@ -11,12 +11,6 @@ use anyhow::Result;
 use clap::Command;
 use clap_complete::{generate, Shell};
 
-/// Arguments for the completions command
-#[derive(Debug, Clone)]
-pub struct CompletionsArgs {
-    pub shell: Shell,
-}
-
 /// Generates shell completions and writes them to stdout.
 /// The `cmd` parameter should be the CLI command (from `Cli::command()`).
 pub fn execute(shell: Shell, cmd: &mut Command) -> Result<()> {
@@ -27,7 +21,7 @@ pub fn execute(shell: Shell, cmd: &mut Command) -> Result<()> {
 }
 
 /// Generates shell completions and returns them as a string.
-/// The `cmd` parameter should be a clone of the CLI command.
+/// The `cmd` parameter should be the CLI command (from `Cli::command()`).
 pub fn generate_to_string(shell: Shell, cmd: &mut Command) -> String {
     let name = cmd.get_name().to_string();
     let mut buf = Vec::new();

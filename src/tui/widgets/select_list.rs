@@ -1,4 +1,9 @@
+//! # Select List
+//!
 //! Single-select scrollable list widget.
+//!
+//! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
+//! Licensed under the MIT License.
 
 use std::collections::HashSet;
 
@@ -8,8 +13,10 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, StatefulWidget},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, StatefulWidget},
 };
+
+use super::{border_style, padded_title, row_style};
 
 /// Actions from list interaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +30,7 @@ pub enum SelectAction {
 }
 
 /// Single-select scrollable list.
+#[derive(Debug, Clone)]
 pub struct SelectList {
     items: Vec<String>,
     state: ListState,
@@ -52,6 +60,16 @@ impl SelectList {
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
         self
+    }
+
+    /// Change the title/prompt.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = title.into();
+    }
+
+    /// Select an item.
+    pub fn select(&mut self, index: usize) {
+        self.state.select(Some(index));
     }
 
     /// Set which indices are disabled (visible but not selectable).
@@ -89,16 +107,6 @@ impl SelectList {
         self.state.selected()
     }
 
-    /// Check if list is empty.
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
-    /// Get number of items.
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
     /// Move selection up, skipping disabled items.
     pub fn select_previous(&mut self) {
         if self.items.is_empty() {
@@ -107,7 +115,6 @@ impl SelectList {
         let current = self.state.selected().unwrap_or(0);
         let len = self.items.len();
 
-        // Try to find an enabled item going backwards
         for offset in 1..=len {
             let i = (current + len - offset) % len;
             if self.is_enabled(i) {
@@ -126,7 +133,6 @@ impl SelectList {
         let current = self.state.selected().unwrap_or(0);
         let len = self.items.len();
 
-        // Try to find an enabled item going forwards
         for offset in 1..=len {
             let i = (current + offset) % len;
             if self.is_enabled(i) {
@@ -149,7 +155,6 @@ impl SelectList {
                 SelectAction::None
             }
             KeyCode::Enter => {
-                // Only confirm if selection is enabled
                 if let Some(idx) = self.state.selected() {
                     if self.is_enabled(idx) {
                         return SelectAction::Confirm;
@@ -164,80 +169,39 @@ impl SelectList {
 
     /// Render the widget.
     pub fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool) {
-        let border_style = if focused {
-            Style::default().fg(Color::Cyan)
-        } else {
-            Style::default().fg(Color::DarkGray)
-        };
-
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(border_style)
-            .title(if self.title.is_empty() {
-                String::new()
-            } else {
-                format!(" {} ", self.title)
-            });
+            .border_style(border_style(focused))
+            .title(padded_title(&self.title));
 
-        let items: Vec<ListItem> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let is_selected = Some(i) == self.state.selected();
-                let is_disabled = self.disabled.contains(&i);
+        let items = self.items.iter().enumerate().map(|(i, item)| {
+            let is_enabled = self.is_enabled(i);
+            let has_cursor = Some(i) == self.state.selected() && is_enabled;
+            let style = row_style(focused && is_enabled, has_cursor);
 
-                let style = if !focused {
-                    // Unfocused: all content muted
-                    Style::default().fg(Color::DarkGray)
-                } else if is_disabled {
-                    // Disabled items shown dimmed
-                    Style::default().fg(Color::DarkGray)
-                } else if is_selected {
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-
-                let prefix = if is_selected && !is_disabled && focused {
-                    "> "
-                } else {
-                    "  "
-                };
-                ListItem::new(Line::from(vec![
-                    Span::styled(prefix, style),
-                    Span::styled(item, style),
-                ]))
-            })
-            .collect();
-
-        let highlight_style = if focused {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD)
-        };
+            let prefix = if has_cursor && focused { "> " } else { "  " };
+            ListItem::new(Line::from(vec![
+                Span::styled(prefix, style),
+                Span::styled(item, style),
+            ]))
+        });
 
         let list = List::new(items)
             .block(block)
-            .highlight_style(highlight_style);
+            .highlight_style(row_style(focused, true).add_modifier(Modifier::BOLD));
 
         StatefulWidget::render(list, area, buf, &mut self.state);
     }
 }
 
-impl Clone for SelectList {
-    fn clone(&self) -> Self {
-        let mut new_list = Self::new(self.items.clone());
-        new_list.title.clone_from(&self.title);
-        new_list.disabled.clone_from(&self.disabled);
-        // Always preserve selection state, including None (all items disabled)
-        new_list.state.select(self.state.selected());
-        new_list
-    }
+/// Header row above a list, aligned with its text.
+pub fn list_header(header: &str) -> Paragraph<'_> {
+    // The list's border and the prefix of its rows
+    const INDENTATION: &str = "   ";
+
+    Paragraph::new(format!("{INDENTATION}{header}")).style(
+        Style::default()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::BOLD),
+    )
 }

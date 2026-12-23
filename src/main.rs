@@ -5,13 +5,15 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use anyhow::Result;
-use clap::builder::{styling::AnsiColor, Styles};
-use clap::{ArgGroup, Parser, Subcommand};
-use owo_colors::OwoColorize;
+use std::{io, path::PathBuf};
 
-use clap::CommandFactory;
+use anyhow::Result;
+use clap::{
+    builder::{styling::AnsiColor, Styles},
+    ArgGroup, Args, CommandFactory, Parser, Subcommand,
+};
 use clap_complete::Shell;
+use owo_colors::OwoColorize;
 use queuestack::commands::{
     self, AttachAddArgs, AttachRemoveArgs, InteractiveArgs, ListMode, ListOptions, NewArgs,
     SearchArgs, SortBy, StatusFilter, UpdateArgs,
@@ -23,11 +25,7 @@ const STYLES: Styles = Styles::styled()
     .literal(AnsiColor::Green.on_default())
     .placeholder(AnsiColor::Cyan.on_default());
 
-// Help text colorization macros for compile-time string concatenation.
-// We use raw ANSI codes instead of owo_colors because:
-// 1. clap's help text requires &'static str (compile-time constants)
-// 2. owo_colors operates at runtime and returns owned types
-// 3. These macros enable concat!() in the global_help!() macro below
+// Raw ANSI codes instead of owo_colors, so that concat!() can assemble the help texts.
 macro_rules! h {
     ($s:expr) => {
         concat!("\x1b[1;33m", $s, "\x1b[0m") // bold yellow (header)
@@ -110,7 +108,8 @@ The configuration file contains all available options with detailed comments.\n\
 Directory structure created:\n  \
 .queuestack              Project configuration file\n  \
 queuestack/              Directory for items\n  \
-queuestack/.archive/     Archive directory for closed items",
+queuestack/.archive/     Archive directory for closed items\n  \
+queuestack/.templates/   Directory for templates",
         after_help = concat!(
             h!("Examples:"), "\n  ",
             c!("qs init"), "                         Initialize in current directory\n  ",
@@ -152,46 +151,34 @@ Templates:\n  \
         /// Title of the item (omit to launch wizard)
         title: Option<String>,
 
-        /// Labels/tags for the item (multiple values allowed)
-        #[arg(short, long, num_args = 1.., help = "Labels/tags for the item")]
+        /// Labels/tags for the item
+        #[arg(short, long, num_args = 1..)]
         label: Vec<String>,
 
         /// Category subdirectory for the item
-        #[arg(short, long, help = "Category subdirectory for the item")]
+        #[arg(short, long)]
         category: Option<String>,
 
-        /// Files or URLs to attach (multiple values allowed)
-        #[arg(short, long, num_args = 1.., help = "Files or URLs to attach")]
+        /// Files or URLs to attach
+        #[arg(short, long, num_args = 1..)]
         attachment: Vec<String>,
 
-        /// Force interactive mode (open editor)
-        #[arg(
-            short = 'i',
-            long,
-            conflicts_with = "no_interactive",
-            help = "Force editor to open"
-        )]
+        /// Force editor to open
+        #[arg(short = 'i', long, conflicts_with = "no_interactive")]
         interactive: bool,
 
-        /// Force non-interactive mode (don't open editor)
-        #[arg(long, help = "Skip opening editor")]
+        /// Skip opening editor
+        #[arg(long)]
         no_interactive: bool,
 
-        /// Create a template instead of an item
-        #[arg(
-            long,
-            conflicts_with = "from_template",
-            help = "Create a reusable template"
-        )]
+        /// Create a reusable template
+        #[arg(long, conflicts_with = "from_template")]
         as_template: bool,
 
-        /// Create item from a template (by ID or title)
-        #[arg(
-            long,
+        /// Create from template (omit value for selection)
+        #[arg(long,
             num_args = 0..=1,
-            conflicts_with = "as_template",
-            help = "Create from template (omit value for selection)"
-        )]
+            conflicts_with = "as_template")]
         #[allow(clippy::option_option)]
         from_template: Option<Option<String>>,
     },
@@ -206,8 +193,8 @@ Use filters to narrow down results.\n\n\
 Special modes:\n  \
 --labels        List unique labels across all items\n  \
 --categories    List unique categories across all items\n  \
---attachments   List attachments for a specific item (requires --id)\n  \
---meta          Show metadata/frontmatter for a specific item (requires --id)\n  \
+--attachments   List attachments for a specific item (requires --id or --file)\n  \
+--meta          Show metadata/frontmatter for a specific item (requires --id or --file)\n  \
 --templates     List all templates",
         after_help = concat!(
             h!("Examples:"), "\n  ",
@@ -226,115 +213,67 @@ Special modes:\n  \
         )
     )]
     List {
-        /// Show only open items
-        #[arg(
-            long,
-            conflicts_with = "closed",
-            help = "Show only open items (default if no status filter)"
-        )]
+        /// Show only open items (default if no status filter)
+        #[arg(long, conflicts_with = "closed")]
         open: bool,
 
-        /// Show only closed items
-        #[arg(
-            long,
-            conflicts_with = "open",
-            help = "Show only closed/archived items"
-        )]
+        /// Show only closed/archived items
+        #[arg(long, conflicts_with = "open")]
         closed: bool,
 
-        /// Filter by label (can be specified multiple times for AND logic)
-        #[arg(long, num_args = 1.., help = "Filter items by label(s)")]
+        /// Filter items by label(s)
+        #[arg(long, num_args = 1..)]
         label: Vec<String>,
 
-        /// Filter by author
-        #[arg(long, help = "Filter items by author name (substring match)")]
+        /// Filter items by author name (substring match)
+        #[arg(long)]
         author: Option<String>,
 
-        /// Filter by category
-        #[arg(long = "category", help = "Filter items by category")]
+        /// Filter items by category
+        #[arg(long = "category")]
         filter_category: Option<String>,
 
-        /// Sort order
-        #[arg(
-            long,
-            value_enum,
-            default_value = "id",
-            help = "Sort order: id, date, or title"
-        )]
+        /// Sort order: id, date, or title
+        #[arg(long, value_enum, default_value = "id")]
         sort: SortBy,
 
-        /// Force interactive mode (show selector)
-        #[arg(
-            short = 'i',
-            long,
-            conflicts_with = "no_interactive",
-            help = "Force interactive selection"
-        )]
+        /// Force interactive selection
+        #[arg(short = 'i', long, conflicts_with = "no_interactive")]
         interactive: bool,
 
-        /// Force non-interactive mode (just print list)
-        #[arg(long, help = "Just print the list")]
+        /// Just print the list
+        #[arg(long)]
         no_interactive: bool,
 
-        /// List all unique labels
-        #[arg(
-            long,
-            conflicts_with_all = ["categories", "attachments", "meta", "templates"],
-            help = "List unique labels across all items"
-        )]
+        /// List unique labels across all items
+        #[arg(long,
+            conflicts_with_all = ["categories", "attachments", "meta", "templates"])]
         labels: bool,
 
-        /// List all unique categories
-        #[arg(
-            long,
-            conflicts_with_all = ["labels", "attachments", "meta", "templates"],
-            help = "List unique categories across all items"
-        )]
+        /// List unique categories across all items
+        #[arg(long,
+            conflicts_with_all = ["labels", "attachments", "meta", "templates"])]
         categories: bool,
 
-        /// List attachments for an item (requires --id or --file)
-        #[arg(
-            long,
+        /// List attachments for a specific item
+        #[arg(long,
             conflicts_with_all = ["labels", "categories", "meta", "templates"],
-            requires = "item_ref",
-            help = "List attachments for a specific item"
-        )]
+            requires = "item_ref")]
         attachments: bool,
 
-        /// Show metadata/frontmatter for an item (requires --id or --file)
-        #[arg(
-            long,
+        /// Show metadata for a specific item
+        #[arg(long,
             conflicts_with_all = ["labels", "categories", "attachments", "templates"],
-            requires = "item_ref",
-            help = "Show metadata for a specific item"
-        )]
+            requires = "item_ref")]
         meta: bool,
 
         /// List all templates
-        #[arg(
-            long,
-            conflicts_with_all = ["labels", "categories", "attachments", "meta"],
-            help = "List all templates"
-        )]
+        #[arg(long,
+            conflicts_with_all = ["labels", "categories", "attachments", "meta"])]
         templates: bool,
 
-        /// Item ID (partial match supported)
-        #[arg(
-            long,
-            conflicts_with = "file",
-            group = "item_ref",
-            help = "Item ID (partial match supported)"
-        )]
-        id: Option<String>,
-
-        /// Item file path (alternative to --id)
-        #[arg(
-            long,
-            conflicts_with = "id",
-            group = "item_ref",
-            help = "Item file path"
-        )]
-        file: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        item: ItemRefArgs,
     },
 
     /// Search for items and interactively select one to open
@@ -362,25 +301,20 @@ Use --full-text to also search within the markdown body content.",
         /// Search query (matches against title and ID)
         query: String,
 
-        /// Also search in item body content
-        #[arg(long, help = "Include body content in search")]
+        /// Include body content in search
+        #[arg(long)]
         full_text: bool,
 
-        /// Force interactive mode (show selector)
-        #[arg(
-            short = 'i',
-            long,
-            conflicts_with = "no_interactive",
-            help = "Force interactive selection"
-        )]
+        /// Force interactive selection
+        #[arg(short = 'i', long, conflicts_with = "no_interactive")]
         interactive: bool,
 
-        /// Force non-interactive mode (just list matching items)
-        #[arg(long, help = "Just list matching items")]
+        /// Just list matching items
+        #[arg(long)]
         no_interactive: bool,
 
-        /// Search in closed/archived items
-        #[arg(long, help = "Search in closed/archived items instead of open")]
+        /// Search in closed/archived items instead of open
+        #[arg(long)]
         closed: bool,
     },
 
@@ -391,7 +325,7 @@ Modify the title, labels, or category of an item. If the title changes, the file
 is renamed to reflect the new slug. In Git repositories, uses 'git mv' to preserve \
 history.\n\n\
 Labels are additive - new labels are added without removing existing ones. \
-To modify labels directly, edit the Markdown file.",
+Use --remove-label to remove labels.",
         after_help = concat!(
             h!("Examples:"), "\n  ",
             c!("qs update --id "), a!("260109-0A2B3C4"), c!(" --title "), a!("\"New title\""), "\n  ",
@@ -404,50 +338,27 @@ To modify labels directly, edit the Markdown file.",
         group = ArgGroup::new("item_ref").required(true)
     )]
     Update {
-        /// Item ID (partial match supported)
-        #[arg(
-            long,
-            conflicts_with = "file",
-            group = "item_ref",
-            help = "Item ID to update (partial match supported)"
-        )]
-        id: Option<String>,
+        #[command(flatten)]
+        item: ItemRefArgs,
 
-        /// Item file path (alternative to --id)
-        #[arg(
-            long,
-            conflicts_with = "id",
-            group = "item_ref",
-            help = "Item file path"
-        )]
-        file: Option<std::path::PathBuf>,
-
-        /// New title
-        #[arg(long, help = "New title (renames file if changed)")]
+        /// New title (renames file if changed)
+        #[arg(long)]
         title: Option<String>,
 
-        /// Add labels
-        #[arg(long, num_args = 1.., help = "Add label(s) to item")]
+        /// Add label(s) to item
+        #[arg(long, num_args = 1..)]
         label: Vec<String>,
 
-        /// Remove labels
-        #[arg(long, num_args = 1.., help = "Remove label(s) from item")]
+        /// Remove label(s) from item
+        #[arg(long, num_args = 1..)]
         remove_label: Vec<String>,
 
-        /// Move to category
-        #[arg(
-            long,
-            conflicts_with = "remove_category",
-            help = "Move item to category subdirectory"
-        )]
+        /// Move item to category subdirectory
+        #[arg(long, conflicts_with = "remove_category")]
         category: Option<String>,
 
-        /// Remove from category (move to root)
-        #[arg(
-            long,
-            conflicts_with = "category",
-            help = "Remove from category (move to queuestack root)"
-        )]
+        /// Remove from category (move to queuestack root)
+        #[arg(long, conflicts_with = "category")]
         remove_category: bool,
     },
 
@@ -467,23 +378,8 @@ Closed items are excluded from 'qs list' by default (use --closed to see them)."
         group = ArgGroup::new("item_ref").required(true)
     )]
     Close {
-        /// Item ID (partial match supported)
-        #[arg(
-            long,
-            conflicts_with = "file",
-            group = "item_ref",
-            help = "Item ID to close (partial match supported)"
-        )]
-        id: Option<String>,
-
-        /// Item file path (alternative to --id)
-        #[arg(
-            long,
-            conflicts_with = "id",
-            group = "item_ref",
-            help = "Item file path"
-        )]
-        file: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        item: ItemRefArgs,
     },
 
     /// Reopen a closed item (move from archive)
@@ -501,23 +397,8 @@ preserve history.",
         group = ArgGroup::new("item_ref").required(true)
     )]
     Reopen {
-        /// Item ID (partial match supported)
-        #[arg(
-            long,
-            conflicts_with = "file",
-            group = "item_ref",
-            help = "Item ID to reopen (partial match supported)"
-        )]
-        id: Option<String>,
-
-        /// Item file path (alternative to --id)
-        #[arg(
-            long,
-            conflicts_with = "id",
-            group = "item_ref",
-            help = "Item file path"
-        )]
-        file: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        item: ItemRefArgs,
     },
 
     /// Manage item attachments (add, remove)
@@ -547,8 +428,8 @@ This command helps you get started with queuestack by:\n  \
 2. Installing tab completions for your shell\n\n\
 Shell detection tries (in order):\n  \
 1. --shell flag if provided\n  \
-2. Shell-specific env vars (FISH_VERSION, ZSH_VERSION, BASH_VERSION)\n  \
-3. $SHELL environment variable (login shell)\n\n\
+2. $SHELL environment variable (login shell)\n  \
+3. Interactive prompt\n\n\
 Run this once after installing queuestack to enable tab completion for commands and arguments.\n\n\
 The setup is idempotent - running it multiple times is safe and will just overwrite \
 the completion script with the latest version.",
@@ -561,8 +442,8 @@ the completion script with the latest version.",
         )
     )]
     Setup {
-        /// Shell to install completions for (overrides auto-detection)
-        #[arg(long, value_enum, help = "Shell to install completions for")]
+        /// Shell to install completions for
+        #[arg(long, value_enum)]
         shell: Option<Shell>,
     },
 
@@ -590,6 +471,18 @@ For automatic installation, use 'qs setup' instead.",
     },
 }
 
+/// The two ways to refer to an item
+#[derive(Args)]
+struct ItemRefArgs {
+    /// Item ID (partial match supported)
+    #[arg(long, conflicts_with = "file", group = "item_ref")]
+    id: Option<String>,
+
+    /// Item file path
+    #[arg(long, conflicts_with = "id", group = "item_ref")]
+    file: Option<PathBuf>,
+}
+
 /// Subcommands for the attachments command
 #[derive(Subcommand)]
 enum AttachmentsAction {
@@ -600,31 +493,16 @@ enum AttachmentsAction {
             c!("qs attachments add --id "), a!("260109-0A2B3C4"), " ", a!("screenshot.png"), "\n  ",
             c!("qs attachments add --id "), a!("260109-0A2B3C4"), " ", a!("file1.txt file2.txt"), "\n  ",
             c!("qs attachments add --id "), a!("260109-0A2B3C4"), " ", a!("https://github.com/issue/42"), "\n\n",
-            h!("Note:"), " Files are copied to the item directory. URLs are stored as references."
+            h!("Note:"), " Files are copied to a sibling .attachments directory. URLs are stored as references."
         ),
         group = ArgGroup::new("item_ref").required(true)
     )]
     Add {
-        /// Item ID (partial match supported)
-        #[arg(
-            long,
-            conflicts_with = "file",
-            group = "item_ref",
-            help = "Item ID (partial match supported)"
-        )]
-        id: Option<String>,
-
-        /// Item file path (alternative to --id)
-        #[arg(
-            long,
-            conflicts_with = "id",
-            group = "item_ref",
-            help = "Item file path"
-        )]
-        file: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        item: ItemRefArgs,
 
         /// Files or URLs to attach
-        #[arg(required = true, help = "Files or URLs to attach")]
+        #[arg(required = true)]
         sources: Vec<String>,
     },
 
@@ -639,32 +517,25 @@ enum AttachmentsAction {
         group = ArgGroup::new("item_ref").required(true)
     )]
     Remove {
-        /// Item ID (partial match supported)
-        #[arg(
-            long,
-            conflicts_with = "file",
-            group = "item_ref",
-            help = "Item ID (partial match supported)"
-        )]
-        id: Option<String>,
-
-        /// Item file path (alternative to --id)
-        #[arg(
-            long,
-            conflicts_with = "id",
-            group = "item_ref",
-            help = "Item file path"
-        )]
-        file: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        item: ItemRefArgs,
 
         /// Attachment indices to remove (1-based)
-        #[arg(required = true, help = "Attachment indices to remove (1-based)")]
+        #[arg(required = true)]
         indices: Vec<usize>,
     },
 }
 
 fn main() {
     if let Err(err) = run() {
+        // The reader has all it wanted, e.g. `qs list | head -1`
+        let is_closed_pipe = err
+            .downcast_ref::<io::Error>()
+            .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe);
+        if is_closed_pipe {
+            return;
+        }
+
         eprintln!("{} {err:#}", "error:".red().bold());
         std::process::exit(1);
     }
@@ -713,8 +584,7 @@ fn run() -> Result<()> {
             attachments,
             meta,
             templates,
-            id,
-            file,
+            item,
         } => {
             let mode = if labels {
                 ListMode::Labels
@@ -732,9 +602,9 @@ fn run() -> Result<()> {
             let status = if closed {
                 StatusFilter::Closed
             } else {
-                StatusFilter::Open // Default to open
+                StatusFilter::Open
             };
-            commands::list(&ListOptions {
+            commands::list(ListOptions {
                 mode,
                 status,
                 labels: label,
@@ -745,8 +615,8 @@ fn run() -> Result<()> {
                     interactive,
                     no_interactive,
                 },
-                id,
-                file,
+                id: item.id,
+                file: item.file,
             })
         }
 
@@ -767,16 +637,15 @@ fn run() -> Result<()> {
         }),
 
         Commands::Update {
-            id,
-            file,
+            item,
             title,
             label,
             remove_label,
             category,
             remove_category,
         } => commands::update(UpdateArgs {
-            id,
-            file,
+            id: item.id,
+            file: item.file,
             title,
             labels: label,
             remove_labels: remove_label,
@@ -784,16 +653,22 @@ fn run() -> Result<()> {
             remove_category,
         }),
 
-        Commands::Close { id, file } => commands::execute_close(id, file),
+        Commands::Close { item } => commands::execute_close(item.id, item.file),
 
-        Commands::Reopen { id, file } => commands::execute_reopen(id, file),
+        Commands::Reopen { item } => commands::execute_reopen(item.id, item.file),
 
         Commands::Attachments { action } => match action {
-            AttachmentsAction::Add { id, file, sources } => {
-                commands::attach_add(&AttachAddArgs { id, file, sources })
-            }
-            AttachmentsAction::Remove { id, file, indices } => {
-                commands::attach_remove(&AttachRemoveArgs { id, file, indices })
+            AttachmentsAction::Add { item, sources } => commands::attach_add(AttachAddArgs {
+                id: item.id,
+                file: item.file,
+                sources,
+            }),
+            AttachmentsAction::Remove { item, indices } => {
+                commands::attach_remove(AttachRemoveArgs {
+                    id: item.id,
+                    file: item.file,
+                    indices,
+                })
             }
         },
 

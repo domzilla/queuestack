@@ -31,8 +31,24 @@ pub const MAX_SLUG_LENGTH: usize = 50;
 /// YAML frontmatter delimiter.
 pub const FRONTMATTER_DELIMITER: &str = "---";
 
+/// How items without a category are called in lists and filters.
+pub const UNCATEGORIZED: &str = "Uncategorized";
+
 /// Suffix for attachment directory (sibling to item file).
 pub const ATTACHMENTS_DIR_SUFFIX: &str = ".attachments";
+
+// =============================================================================
+// Messages for Empty Results (matched by the Mac app and scripts)
+// =============================================================================
+
+/// Printed by `list` if there are no matching items.
+pub const NO_ITEMS_MESSAGE: &str = "No items found.";
+
+/// Printed by `list --labels` if there are no labels.
+pub const NO_LABELS_MESSAGE: &str = "No labels found.";
+
+/// Printed by `list --categories` if there are no items.
+pub const NO_CATEGORIES_MESSAGE: &str = "No categories found.";
 
 // =============================================================================
 // File System
@@ -50,8 +66,8 @@ pub const DEFAULT_ARCHIVE_DIR: &str = ".archive";
 /// Default subdirectory name for templates (inside `stack_dir`).
 pub const DEFAULT_TEMPLATE_DIR: &str = ".templates";
 
-/// Global configuration directory name (inside user's config directory).
-pub const GLOBAL_CONFIG_DIR: &str = "queuestack";
+/// Global configuration directory (relative to home).
+pub const GLOBAL_CONFIG_DIR: &str = ".config/queuestack";
 
 /// Global configuration file name (inside `GLOBAL_CONFIG_DIR`).
 pub const GLOBAL_CONFIG_FILENAME: &str = "config";
@@ -83,25 +99,3 @@ pub const ELVISH_COMPLETIONS_DIR: &str = ".config/elvish/lib";
 
 /// Elvish completion file name.
 pub const ELVISH_COMPLETION_FILE: &str = "qs.elv";
-
-// =============================================================================
-// Shell RC Files
-// =============================================================================
-
-/// Zsh config file name.
-pub const ZSHRC_FILE: &str = ".zshrc";
-
-/// Bash config file name (primary).
-pub const BASHRC_FILE: &str = ".bashrc";
-
-/// Bash config file name (fallback).
-pub const BASH_PROFILE_FILE: &str = ".bash_profile";
-
-/// `PowerShell` profile directory (Unix).
-pub const POWERSHELL_CONFIG_DIR_UNIX: &str = ".config/powershell";
-
-/// `PowerShell` profile directory (Windows).
-pub const POWERSHELL_CONFIG_DIR_WINDOWS: &str = "Documents/PowerShell";
-
-/// `PowerShell` profile file name.
-pub const POWERSHELL_PROFILE_FILE: &str = "Microsoft.PowerShell_profile.ps1";

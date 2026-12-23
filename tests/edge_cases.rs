@@ -8,8 +8,11 @@
 
 mod common;
 
-use common::{create_test_item, GlobalConfigBuilder, TestEnv};
-use queuestack::commands::{self, InteractiveArgs, NewArgs, UpdateArgs};
+use common::{create_test_item, setup_test_env, setup_test_env_non_interactive, NO_INTERACTIVE};
+use queuestack::{
+    commands::{self, NewArgs, UpdateArgs},
+    Item,
+};
 
 // =============================================================================
 // Special Characters and Unicode
@@ -17,68 +20,43 @@ use queuestack::commands::{self, InteractiveArgs, NewArgs, UpdateArgs};
 
 #[test]
 fn test_special_characters_in_title() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("Bug: 100% failure rate (critical!)".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed with special characters");
-    assert_eq!(env.count_all_items(), 1);
+    let item = Item::load(&env.list_stack_files()[0]).unwrap();
+    assert_eq!(item.title(), "Bug: 100% failure rate (critical!)");
 }
 
 #[test]
 fn test_unicode_in_title() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("Support für Umlaute (日本語テスト)".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed with unicode");
-    assert_eq!(env.count_all_items(), 1);
+    let item = Item::load(&env.list_stack_files()[0]).unwrap();
+    assert_eq!(item.title(), "Support für Umlaute (日本語テスト)");
 }
 
 #[test]
 fn test_empty_title() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     // Empty title should be rejected
     let args = NewArgs {
         title: Some("".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     let result = commands::new(args);
@@ -88,22 +66,13 @@ fn test_empty_title() {
 
 #[test]
 fn test_very_long_title() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let long_title = "A".repeat(500);
     let args = NewArgs {
         title: Some(long_title),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed with long title");
@@ -117,21 +86,12 @@ fn test_very_long_title() {
 
 #[test]
 fn test_whitespace_only_title() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let _env = setup_test_env();
 
     let args = NewArgs {
         title: Some("   ".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     // Whitespace-only title should be rejected (trimmed to empty)
@@ -141,36 +101,22 @@ fn test_whitespace_only_title() {
 
 #[test]
 fn test_category_with_special_characters() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
-    // Category names should be sanitized
     let args = NewArgs {
         title: Some("Task".to_string()),
-        labels: vec![],
         category: Some("my-category_v2".to_string()),
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
-    let result = commands::new(args);
-    assert!(
-        result.is_ok(),
-        "category with dashes and underscores should work"
-    );
+    commands::new(args).expect("new should succeed");
+    assert_eq!(env.list_category_files("my-category_v2").len(), 1);
 }
 
 #[test]
 fn test_label_with_special_characters() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("Task".to_string()),
@@ -179,14 +125,8 @@ fn test_label_with_special_characters() {
             "v2.0".to_string(), // will be normalized to v2-0
             "priority_high".to_string(),
         ],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -203,34 +143,19 @@ fn test_label_with_special_characters() {
 
 #[test]
 fn test_duplicate_labels_ignored() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("Task".to_string()),
         labels: vec!["bug".to_string(), "bug".to_string(), "bug".to_string()],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
 
     let files = env.list_stack_files();
-    let content = env.read_item(&files[0]);
-
-    // Count occurrences of "- bug"
-    let count = content.matches("- bug").count();
-    assert!(
-        count <= 3,
-        "Duplicate labels may or may not be deduplicated"
-    );
+    assert_eq!(Item::load(&files[0]).unwrap().labels(), ["bug"]);
 }
 
 // =============================================================================
@@ -239,9 +164,7 @@ fn test_duplicate_labels_ignored() {
 
 #[test]
 fn test_partial_id_matching() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-ABCD", "Task One", "open", &[], None);
     create_test_item(&env, "260201-EFGH", "Task Two", "open", &[], None);
@@ -249,22 +172,18 @@ fn test_partial_id_matching() {
     // Update with partial ID
     let args = UpdateArgs {
         id: Some("2601".to_string()), // Should match "260101-ABCD"
-        file: None,
         title: Some("Updated".to_string()),
-        labels: vec![],
-        remove_labels: vec![],
-        category: None,
-        remove_category: false,
+        ..UpdateArgs::default()
     };
 
     commands::update(args).expect("update with partial ID should succeed");
+    assert!(env.stack_path().join("260101-ABCD-updated.md").exists());
+    assert!(env.stack_path().join("260201-EFGH-task-two.md").exists());
 }
 
 #[test]
 fn test_ambiguous_partial_id() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAAA", "Task One", "open", &[], None);
     create_test_item(&env, "260101-BBBB", "Task Two", "open", &[], None);
@@ -272,14 +191,63 @@ fn test_ambiguous_partial_id() {
     // Ambiguous ID should fail
     let args = UpdateArgs {
         id: Some("2601".to_string()), // Matches both items
-        file: None,
         title: Some("Updated".to_string()),
-        labels: vec![],
-        remove_labels: vec![],
-        category: None,
-        remove_category: false,
+        ..UpdateArgs::default()
     };
 
     let result = commands::update(args);
     assert!(result.is_err(), "update with ambiguous ID should fail");
+}
+
+/// An unset variable in a script must not match the only item
+#[test]
+fn test_empty_id_matches_nothing() {
+    let env = setup_test_env_non_interactive();
+    let path = create_test_item(&env, "260101-AAAA", "Task", "open", &[], None);
+
+    assert!(commands::execute_close(Some(String::new()), None).is_err());
+    assert!(path.exists());
+}
+
+#[test]
+fn test_title_is_not_part_of_the_id() {
+    let env = setup_test_env_non_interactive();
+    let path = create_test_item(&env, "260109", "Fix Login", "open", &[], None);
+
+    assert!(commands::execute_close(Some("fix".to_string()), None).is_err());
+    assert!(path.exists());
+    commands::execute_close(Some("260109".to_string()), None).unwrap();
+}
+
+#[test]
+fn test_renamed_files_are_found_by_id() {
+    let env = setup_test_env_non_interactive();
+    let path = create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
+    std::fs::rename(path, env.stack_path().join("notes.md")).unwrap();
+
+    commands::execute_close(Some("260101-aaa".to_string()), None).unwrap();
+    assert!(env.archive_path().join("notes.md").exists());
+}
+
+/// The pattern determines the shape of the ID, so the filename doesn't tell where it ends
+#[test]
+fn test_custom_id_patterns_are_found() {
+    for (id, partial) in [
+        ("26009-0A2BK4", "26009"),
+        ("0A2BK4MN", "k4m"),
+        ("PROJ-ABC", "proj-abc"),
+        ("260109-0A2B-K4M", "0a2b-k4m"),
+    ] {
+        let env = setup_test_env_non_interactive();
+        create_test_item(&env, id, "Some k4 proj task", "open", &[], None);
+        create_test_item(&env, "260101-XXX", "k4m proj abc 26009", "open", &[], None);
+
+        commands::execute_close(Some(partial.to_string()), None)
+            .unwrap_or_else(|e| panic!("{partial} should match {id}: {e}"));
+        assert_eq!(
+            env.list_archive_files(),
+            [env.archive_path()
+                .join(format!("{id}-some-k4-proj-task.md"))]
+        );
+    }
 }

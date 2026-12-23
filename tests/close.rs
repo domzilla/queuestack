@@ -7,8 +7,11 @@
 
 mod common;
 
-use common::{create_test_item, create_test_item_with_attachments, GlobalConfigBuilder, TestEnv};
-use queuestack::commands::{self, execute_close, execute_reopen};
+use common::{
+    create_archived_item, create_test_item, create_test_item_with_attachments,
+    create_test_template, qs_stdout, setup_test_env_non_interactive, GlobalConfigBuilder, TestEnv,
+};
+use queuestack::commands::{execute_close, execute_reopen};
 
 // =============================================================================
 // Close Command Tests
@@ -16,9 +19,7 @@ use queuestack::commands::{self, execute_close, execute_reopen};
 
 #[test]
 fn test_close_moves_to_archive() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Task to Close", "open", &[], None);
 
@@ -40,9 +41,7 @@ fn test_close_moves_to_archive() {
 
 #[test]
 fn test_close_item_with_category() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Bug Task", "open", &[], Some("bugs"));
 
@@ -57,9 +56,7 @@ fn test_close_item_with_category() {
 
 #[test]
 fn test_close_nonexistent_id() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let _env = setup_test_env_non_interactive();
 
     let result = execute_close(Some("999999".to_string()), None);
     assert!(result.is_err(), "close with nonexistent ID should fail");
@@ -67,9 +64,7 @@ fn test_close_nonexistent_id() {
 
 #[test]
 fn test_close_already_closed() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
     execute_close(Some("260101".to_string()), None).expect("first close should succeed");
@@ -81,9 +76,7 @@ fn test_close_already_closed() {
 
 #[test]
 fn test_close_with_partial_id() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-ABCDEFG", "Task", "open", &[], None);
 
@@ -96,23 +89,17 @@ fn test_close_with_partial_id() {
 }
 
 #[test]
-fn test_close_nonexistent_item() {
+fn test_close_and_reopen_without_init() {
     let env = TestEnv::new();
     env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let open = create_test_item(&env, "260101-AAA", "Open", "open", &[], None);
+    let closed = create_archived_item(&env, "260102-BBB", "Closed", &[], None);
 
-    let result = execute_close(Some("nonexistent".to_string()), None);
-    assert!(result.is_err(), "close nonexistent item should fail");
-}
-
-#[test]
-fn test_close_without_init() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    // Don't call init
-
-    let result = execute_close(Some("260101".to_string()), None);
-    assert!(result.is_err(), "close without init should fail");
+    assert!(execute_close(Some("260101".to_string()), None).is_err());
+    assert!(execute_close(None, Some(open.clone())).is_err());
+    assert!(execute_reopen(Some("260102".to_string()), None).is_err());
+    assert!(env.read_item(&open).contains("status: open"));
+    assert!(env.read_item(&closed).contains("status: closed"));
 }
 
 // =============================================================================
@@ -121,9 +108,7 @@ fn test_close_without_init() {
 
 #[test]
 fn test_reopen_moves_from_archive() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     // Create item and close it
     create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
@@ -145,9 +130,7 @@ fn test_reopen_moves_from_archive() {
 
 #[test]
 fn test_reopen_restores_category() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     // Create item with category and close it
     create_test_item(&env, "260101-AAA", "Bug Task", "open", &[], Some("bugs"));
@@ -162,9 +145,7 @@ fn test_reopen_restores_category() {
 
 #[test]
 fn test_reopen_already_open() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
 
@@ -175,9 +156,7 @@ fn test_reopen_already_open() {
 
 #[test]
 fn test_reopen_with_partial_id() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-ABCDEFG", "Task", "open", &[], None);
     execute_close(Some("260101".to_string()), None).expect("close should succeed");
@@ -192,29 +171,15 @@ fn test_reopen_with_partial_id() {
 
 #[test]
 fn test_reopen_nonexistent_item() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let _env = setup_test_env_non_interactive();
 
     let result = execute_reopen(Some("nonexistent".to_string()), None);
     assert!(result.is_err(), "reopen nonexistent item should fail");
 }
 
 #[test]
-fn test_reopen_without_init() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    // Don't call init
-
-    let result = execute_reopen(Some("260101".to_string()), None);
-    assert!(result.is_err(), "reopen without init should fail");
-}
-
-#[test]
 fn test_close_and_reopen_preserves_labels() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(
         &env,
@@ -243,9 +208,7 @@ fn test_close_and_reopen_preserves_labels() {
 
 #[test]
 fn test_close_moves_attachments_to_archive() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     let item_id = "260101-AAA";
     create_test_item_with_attachments(&env, item_id, "Test Item", "open", &["1-file.txt"], None);
@@ -270,9 +233,7 @@ fn test_close_moves_attachments_to_archive() {
 
 #[test]
 fn test_reopen_moves_attachments_from_archive() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     let item_id = "260101-AAA";
     create_test_item_with_attachments(&env, item_id, "Test Item", "open", &["1-file.txt"], None);
@@ -295,9 +256,7 @@ fn test_reopen_moves_attachments_from_archive() {
 
 #[test]
 fn test_close_item_with_category_moves_attachments() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     let item_id = "260101-AAA";
     create_test_item_with_attachments(
@@ -316,4 +275,108 @@ fn test_close_item_with_category_moves_attachments() {
         1,
         "Attachment should be in archive"
     );
+}
+
+// =============================================================================
+// Safety
+// =============================================================================
+
+#[test]
+fn test_templates_cannot_be_closed_or_reopened() {
+    let env = setup_test_env_non_interactive();
+    let path = create_test_template(&env, "260101-AAA", "Template", &[], None);
+
+    assert!(execute_close(None, Some(path.clone())).is_err());
+    assert!(execute_reopen(None, Some(path.clone())).is_err());
+    assert!(env.read_item(&path).contains("status: template"));
+}
+
+#[test]
+fn test_close_does_not_overwrite_archived_file() {
+    let env = setup_test_env_non_interactive();
+    let open = create_test_item(&env, "260101-AAA", "Task", "open", &["new"], None);
+    let closed = create_archived_item(&env, "260101-AAA", "Task", &["old"], None);
+    let contents = [env.read_item(&open), env.read_item(&closed)];
+
+    assert!(execute_close(None, Some(open.clone())).is_err());
+    assert_eq!([env.read_item(&open), env.read_item(&closed)], contents);
+}
+
+/// An item must not end up in the archive with an open status
+#[test]
+fn test_close_changes_nothing_if_saving_fails() {
+    let env = setup_test_env_non_interactive();
+    let path = create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions).unwrap();
+
+    assert!(execute_close(Some("260101-AAA".to_string()), None).is_err());
+    assert!(path.exists());
+    assert!(env.list_archive_files().is_empty());
+}
+
+#[test]
+fn test_items_of_other_projects_are_not_moved() {
+    let env = setup_test_env_non_interactive();
+    let other = env.home_dir.path().join("260101-AAA-task.md");
+    let path = create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
+    std::fs::rename(path, &other).unwrap();
+
+    assert!(execute_close(None, Some(other.clone())).is_err());
+    assert!(env.read_item(&other).contains("status: open"));
+}
+
+#[test]
+fn test_unknown_fields_are_kept() {
+    let env = setup_test_env_non_interactive();
+    let path = create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
+    let content = env.read_item(&path);
+    let content = content.replace("status: open", "status: open\npriority: high");
+    std::fs::write(&path, content).unwrap();
+
+    execute_close(Some("260101-AAA".to_string()), None).unwrap();
+
+    let archived = &env.list_archive_files()[0];
+    assert!(env.read_item(archived).contains("priority: high"));
+}
+
+#[test]
+fn test_close_keeps_files_tracked_by_git() {
+    let env = setup_test_env_non_interactive();
+    // Brackets are a pattern for git
+    let category = Some("a[1]");
+    create_test_item_with_attachments(
+        &env,
+        "260101-AAA",
+        "Task",
+        "open",
+        &["1-tracked.txt"],
+        category,
+    );
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(env.project_path())
+            .env("HOME", env.home_dir.path())
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "queuestack"]);
+    assert_eq!(git(&["ls-files"]).lines().count(), 2);
+
+    qs_stdout(&env, &["close", "--id", "260101-AAA"]);
+
+    assert_eq!(
+        git(&["ls-files"]),
+        "queuestack/.archive/a[1]/260101-AAA-task.attachments/1-tracked.txt\n\
+         queuestack/.archive/a[1]/260101-AAA-task.md\n"
+    );
+    assert!(!env.stack_path().join("a[1]").exists());
 }

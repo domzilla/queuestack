@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// Project configuration file name
 pub const PROJECT_CONFIG_FILE: &str = ".queuestack";
@@ -19,38 +19,30 @@ pub const PROJECT_CONFIG_FILE: &str = ".queuestack";
 /// Project configuration stored at .queuestack in project root
 ///
 /// All fields are optional. When not set, values fall back to global config.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ProjectConfig {
     /// User's display name (overrides global)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_name: Option<String>,
 
     /// Whether to use git config user.name as fallback (overrides global)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_git_user: Option<bool>,
 
     /// Editor command (overrides global)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
 
     /// Whether to enable interactive mode (overrides global)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interactive: Option<bool>,
 
     /// ID pattern override (overrides global)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id_pattern: Option<String>,
 
     /// Directory name for storing items (overrides global)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack_dir: Option<String>,
 
     /// Directory name for archived items (overrides global)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_dir: Option<String>,
 
     /// Directory name for templates (overrides global)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template_dir: Option<String>,
 }
 
@@ -78,25 +70,11 @@ impl ProjectConfig {
     /// Loads the project config from .queuestack in the given directory
     pub fn load(project_root: &Path) -> Result<Self> {
         let path = Self::path(project_root);
-
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-
         let content = fs::read_to_string(&path)
             .with_context(|| format!("Failed to read project config: {}", path.display()))?;
 
         toml::from_str(&content)
             .with_context(|| format!("Failed to parse project config: {}", path.display()))
-    }
-
-    /// Saves the project config to .queuestack
-    pub fn save(&self, project_root: &Path) -> Result<()> {
-        let path = Self::path(project_root);
-        let content = toml::to_string_pretty(self).context("Failed to serialize project config")?;
-
-        fs::write(&path, content)
-            .with_context(|| format!("Failed to write project config: {}", path.display()))
     }
 
     /// Saves project config with detailed comments for all options.
@@ -108,7 +86,7 @@ impl ProjectConfig {
 
         let content = r#"# queuestack Project Configuration
 # This file configures queuestack for this specific project.
-# All settings here override the global config (~/.queuestack).
+# All settings here override the global config (~/.config/queuestack/config).
 # Location: <project-root>/.queuestack
 
 # User's display name for item authorship.
@@ -162,19 +140,6 @@ impl ProjectConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_default_config() {
-        let config = ProjectConfig::default();
-        assert!(config.user_name.is_none());
-        assert!(config.use_git_user.is_none());
-        assert!(config.editor.is_none());
-        assert!(config.interactive.is_none());
-        assert!(config.id_pattern.is_none());
-        assert!(config.stack_dir.is_none());
-        assert!(config.archive_dir.is_none());
-        assert!(config.template_dir.is_none());
-    }
 
     #[test]
     fn test_parse_config() {

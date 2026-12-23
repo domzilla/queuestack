@@ -7,359 +7,103 @@
 
 mod common;
 
-use common::{create_test_item, GlobalConfigBuilder, TestEnv};
-use queuestack::commands::{self, InteractiveArgs, SearchArgs};
+use common::{
+    create_archived_item, create_test_item, qs_cmd, qs_stdout, setup_test_env,
+    setup_test_env_non_interactive, GlobalConfigBuilder, TestEnv,
+};
+use predicates::prelude::*;
 
-#[test]
-fn test_search_by_title() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+const LOGIN_BUG: &str = "queuestack/260101-AAA-login-bug.md\n";
 
+/// Creates two open items and a closed one
+fn setup_items() -> TestEnv {
+    let env = setup_test_env();
     create_test_item(&env, "260101-AAA", "Login Bug", "open", &[], None);
     create_test_item(&env, "260102-BBB", "Feature Request", "open", &[], None);
+    create_archived_item(&env, "260103-CCC", "Old Login", &[], None);
+    env
+}
 
-    let args = SearchArgs {
-        query: "login".to_string(),
-        full_text: false,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: false,
-    };
+fn search(env: &TestEnv, args: &[&str]) -> String {
+    qs_stdout(env, &[&["search", "--no-interactive"], args].concat())
+}
 
-    let result = commands::search(&args);
-    assert!(result.is_ok(), "search should succeed");
+fn assert_no_match(env: &TestEnv, args: &[&str]) {
+    qs_cmd(env)
+        .args(["search", "--no-interactive"])
+        .args(args)
+        .assert()
+        .code(1)
+        .stdout("")
+        // Matched by the Mac app
+        .stderr(predicate::str::contains("No items found"));
 }
 
 #[test]
-fn test_search_by_id() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    create_test_item(&env, "260101-AAA", "Some Task", "open", &[], None);
-
-    let args = SearchArgs {
-        query: "260101".to_string(),
-        full_text: false,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: false,
-    };
-
-    let result = commands::search(&args);
-    assert!(result.is_ok(), "search by ID should succeed");
-}
-
-#[test]
-fn test_search_case_insensitive() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    create_test_item(&env, "260101-AAA", "Important Bug", "open", &[], None);
-
-    let args = SearchArgs {
-        query: "IMPORTANT".to_string(),
-        full_text: false,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: false,
-    };
-
-    let result = commands::search(&args);
-    assert!(result.is_ok(), "search should be case insensitive");
+fn test_search_title_and_id() {
+    let env = setup_items();
+    assert_eq!(search(&env, &["LOGIN"]), LOGIN_BUG);
+    assert_eq!(search(&env, &["og"]), LOGIN_BUG);
+    assert_eq!(search(&env, &["101-aaa"]), LOGIN_BUG);
 }
 
 #[test]
 fn test_search_no_results() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    create_test_item(&env, "260101-AAA", "Some Task", "open", &[], None);
-
-    let args = SearchArgs {
-        query: "nonexistent".to_string(),
-        full_text: false,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: false,
-    };
-
-    let result = commands::search(&args);
-    assert!(result.is_err(), "search with no results should error");
+    let env = setup_items();
+    assert_no_match(&env, &["nonexistent"]);
+    assert_no_match(&env, &["  "]);
 }
 
 #[test]
-fn test_search_full_text() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    // Create item with specific body content
-    let content = r#"---
-id: 260101-AAA
-title: Generic Title
-author: Test User
-created_at: 2026-01-09T12:00:00Z
-status: open
-labels: []
-category: ~
----
-
-This is the body with unique keyword: SEARCHTERM123
-"#;
-    std::fs::write(
-        env.stack_path().join("260101-AAA-generic-title.md"),
-        content,
-    )
-    .expect("write item");
-
-    let args = SearchArgs {
-        query: "SEARCHTERM123".to_string(),
-        full_text: true,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: false,
-    };
-
-    let result = commands::search(&args);
-    assert!(result.is_ok(), "full-text search should find body content");
-}
-
-#[test]
-fn test_search_full_text_no_match_without_flag() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    // Create item with body content but not in title
-    let content = r#"---
-id: 260101-AAA
-title: Generic Title
-author: Test User
-created_at: 2026-01-09T12:00:00Z
-status: open
-labels: []
-category: ~
----
-
-Body with keyword: ONLYINBODY
-"#;
-    std::fs::write(
-        env.stack_path().join("260101-AAA-generic-title.md"),
-        content,
-    )
-    .expect("write item");
-
-    let args = SearchArgs {
-        query: "ONLYINBODY".to_string(),
-        full_text: false, // Not searching body
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: false,
-    };
-
-    let result = commands::search(&args);
-    assert!(
-        result.is_err(),
-        "should not find body content without full-text"
+fn test_search_body_only_with_full_text() {
+    let env = setup_items();
+    assert_no_match(&env, &["item body"]);
+    assert_eq!(
+        search(&env, &["Item Body", "--full-text"]),
+        format!("{LOGIN_BUG}queuestack/260102-BBB-feature-request.md\n")
     );
 }
 
 #[test]
 fn test_search_closed_items() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    create_test_item(&env, "260101-AAA", "Archived Bug", "closed", &["bug"], None);
-    std::fs::rename(
-        env.stack_path().join("260101-AAA-archived-bug.md"),
-        env.archive_path().join("260101-AAA-archived-bug.md"),
-    )
-    .expect("move to archive");
-
-    let args = SearchArgs {
-        query: "archived".to_string(),
-        full_text: false,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: true,
-    };
-
-    let result = commands::search(&args);
-    assert!(result.is_ok(), "search --closed should find archived items");
-}
-
-#[test]
-fn test_search_full_text_and_closed_combined() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    // Create a closed item with searchable body
-    let content = r#"---
-id: 260101-AAA
-title: Old Task
-author: Test User
-created_at: 2026-01-09T12:00:00Z
-status: closed
-labels: []
-category: ~
----
-
-Body contains: ARCHIVEDCONTENT
-"#;
-    std::fs::write(env.archive_path().join("260101-AAA-old-task.md"), content).expect("write item");
-
-    let args = SearchArgs {
-        query: "ARCHIVEDCONTENT".to_string(),
-        full_text: true,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: true,
-    };
-
-    let result = commands::search(&args);
-    assert!(
-        result.is_ok(),
-        "search with full-text and closed should find archived body content"
+    let env = setup_items();
+    let old_login = "queuestack/.archive/260103-CCC-old-login.md\n";
+    assert_eq!(search(&env, &["login", "--closed"]), old_login);
+    assert_eq!(
+        search(&env, &["item body", "--closed", "--full-text"]),
+        old_login
     );
 }
 
+/// Several matches need a selection, so listing them shows that the flag or config is applied
 #[test]
-fn test_search_multiple_matches() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    create_test_item(&env, "260101-AAA", "Login Bug", "open", &[], None);
-    create_test_item(&env, "260102-BBB", "Login Feature", "open", &[], None);
-    create_test_item(&env, "260103-CCC", "Login Improvement", "open", &[], None);
-
-    let args = SearchArgs {
-        query: "login".to_string(),
-        full_text: false,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: false,
+fn test_search_non_interactive_lists_all_matches() {
+    let expected = "queuestack/260101-AAA-task-a.md\nqueuestack/260102-BBB-task-b.md\n";
+    let create_items = |env: &TestEnv| {
+        create_test_item(env, "260101-AAA", "Task A", "open", &[], None);
+        create_test_item(env, "260102-BBB", "Task B", "open", &[], None);
     };
 
-    let result = commands::search(&args);
-    assert!(
-        result.is_ok(),
-        "search with multiple matches should succeed"
-    );
+    let env = setup_test_env();
+    create_items(&env);
+    assert_eq!(search(&env, &["task"]), expected);
+    qs_cmd(&env).args(["search", "task"]).assert().code(1);
+    drop(env);
+
+    let env = setup_test_env_non_interactive();
+    create_items(&env);
+    assert_eq!(qs_stdout(&env, &["search", "task"]), expected);
 }
 
 #[test]
 fn test_search_without_init() {
     let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    // Don't call init
+    env.write_global_config(&GlobalConfigBuilder::new().build());
+    create_test_item(&env, "260101-AAA", "Test", "open", &[], None);
 
-    let args = SearchArgs {
-        query: "test".to_string(),
-        full_text: false,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: false,
-    };
-
-    let result = commands::search(&args);
-    assert!(result.is_err(), "search without init should fail");
-}
-
-#[test]
-fn test_search_partial_word() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    create_test_item(
-        &env,
-        "260101-AAA",
-        "Authentication System",
-        "open",
-        &[],
-        None,
-    );
-
-    let args = SearchArgs {
-        query: "auth".to_string(),
-        full_text: false,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        closed: false,
-    };
-
-    let result = commands::search(&args);
-    assert!(result.is_ok(), "partial word search should match");
-}
-
-#[test]
-fn test_search_interactive_combinations() {
-    // Test with interactive=true, no_interactive=true
-    {
-        let env = TestEnv::new();
-        env.write_global_config(&GlobalConfigBuilder::new().interactive(true).build());
-        commands::init().expect("init should succeed");
-        create_test_item(&env, "260101-AAA", "Login Bug", "open", &[], None);
-
-        let args = SearchArgs {
-            query: "login".to_string(),
-            full_text: false,
-            interactive: InteractiveArgs {
-                interactive: false,
-                no_interactive: true,
-            },
-            closed: false,
-        };
-
-        commands::search(&args).expect("search should succeed");
-    }
-
-    // Test with interactive=false
-    {
-        let env = TestEnv::new();
-        env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-        commands::init().expect("init should succeed");
-        create_test_item(&env, "260101-AAA", "Login Bug", "open", &[], None);
-
-        let args = SearchArgs {
-            query: "login".to_string(),
-            full_text: false,
-            interactive: InteractiveArgs {
-                interactive: false,
-                no_interactive: false,
-            },
-            closed: false,
-        };
-
-        commands::search(&args).expect("search should succeed");
-    }
+    qs_cmd(&env)
+        .args(["search", "test", "--no-interactive"])
+        .assert()
+        .code(1)
+        .stdout("");
 }

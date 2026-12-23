@@ -1,6 +1,9 @@
-//! Event handling for the TUI.
+//! # Events
 //!
 //! Provides a polling-based event handler using crossterm.
+//!
+//! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
+//! Licensed under the MIT License.
 
 use std::time::Duration;
 
@@ -16,11 +19,15 @@ pub enum TuiEvent {
     Paste(String),
     /// Terminal was resized
     Resize(u16, u16),
-    /// Tick event for animations (if needed)
+    /// Nothing happened within the tick rate
     Tick,
 }
 
+/// Time to wait for an event before a tick
+const TICK_RATE: Duration = Duration::from_millis(100);
+
 /// Polls for events with a timeout.
+#[derive(Debug)]
 pub struct EventHandler {
     tick_rate: Duration,
 }
@@ -31,14 +38,11 @@ impl EventHandler {
         Self { tick_rate }
     }
 
-    /// Wait for the next event.
-    ///
-    /// Returns `Ok(None)` on timeout (tick).
+    /// Wait for the next event, or a tick on timeout.
     pub fn next(&self) -> Result<TuiEvent> {
         if event::poll(self.tick_rate)? {
             match event::read()? {
                 Event::Key(key) => {
-                    // Only handle key press events, not release
                     if key.kind == KeyEventKind::Press {
                         Ok(TuiEvent::Key(key))
                     } else {
@@ -57,6 +61,6 @@ impl EventHandler {
 
 impl Default for EventHandler {
     fn default() -> Self {
-        Self::new(Duration::from_millis(100))
+        Self::new(TICK_RATE)
     }
 }

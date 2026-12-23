@@ -1,31 +1,28 @@
+//! # Multi Select
+//!
 //! Multi-select list widget with checkboxes.
+//!
+//! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
+//! Licensed under the MIT License.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::Modifier,
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, StatefulWidget},
 };
 
-/// Actions from multi-select interaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MultiSelectAction {
-    /// No action, continue
-    None,
-    /// User confirmed selection
-    Confirm,
-    /// User cancelled
-    Cancel,
-}
+use super::{border_style, padded_title, row_style};
 
 /// Multi-select list with checkboxes.
+#[derive(Debug, Clone)]
 pub struct MultiSelect {
     items: Vec<(String, bool)>,
     state: ListState,
     title: String,
-    /// Index of an "action" item (like "+ Add new...") that has no checkbox.
+    /// Index of an "action" item (like "Create new...") that has no checkbox.
     action_item_index: Option<usize>,
 }
 
@@ -48,7 +45,7 @@ impl MultiSelect {
 
     /// Mark the last item as an action item (no checkbox).
     #[must_use]
-    pub fn with_action_item_last(mut self) -> Self {
+    pub const fn with_action_item_last(mut self) -> Self {
         if !self.items.is_empty() {
             self.action_item_index = Some(self.items.len() - 1);
         }
@@ -67,49 +64,45 @@ impl MultiSelect {
         self
     }
 
-    /// Pre-select items by their labels.
+    /// Change the title.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = title.into();
+    }
+
+    /// Check the given items. Those that aren't in the list are added.
     #[must_use]
-    pub fn with_selected(mut self, labels: &[String]) -> Self {
-        for (item, selected) in &mut self.items {
-            *selected = labels.contains(item);
+    pub fn with_checked(mut self, items: &[String]) -> Self {
+        for item in items {
+            self.add_item(item);
+        }
+        if !self.items.is_empty() {
+            self.state.select(Some(0));
         }
         self
     }
 
-    /// Get the selected item labels (excludes action items).
-    pub fn selected_items(&self) -> Vec<&str> {
+    /// Get the checked items.
+    pub fn checked_items(&self) -> Vec<&str> {
         self.items
             .iter()
-            .enumerate()
-            .filter(|(i, (_, selected))| *selected && !self.is_action_item(*i))
-            .map(|(_, (item, _))| item.as_str())
+            .filter(|(_, checked)| *checked)
+            .map(|(item, _)| item.as_str())
             .collect()
     }
 
-    /// Check if empty.
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+    /// Check if the cursor is on the action item.
+    pub fn is_on_action_item(&self) -> bool {
+        self.action_item_index.is_some() && self.state.selected() == self.action_item_index
     }
 
-    /// Get the number of items.
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    /// Get the currently highlighted index (cursor position).
-    pub const fn selected_index(&self) -> Option<usize> {
-        self.state.selected()
-    }
-
-    /// Toggle the currently selected item (unless it's an action item).
+    /// Toggle the item at the cursor (unless it's an action item).
     pub fn toggle_current(&mut self) {
         if let Some(i) = self.state.selected() {
-            // Don't toggle action items
             if self.is_action_item(i) {
                 return;
             }
-            if let Some((_, selected)) = self.items.get_mut(i) {
-                *selected = !*selected;
+            if let Some((_, checked)) = self.items.get_mut(i) {
+                *checked = !*checked;
             }
         }
     }
@@ -150,129 +143,97 @@ impl MultiSelect {
         self.state.select(Some(i));
     }
 
-    /// Add a new item to the list (inserted before the action item if present).
-    pub fn add_item(&mut self, item: impl Into<String>) {
-        let item = item.into();
-        // Don't add duplicates
-        if !self.items.iter().any(|(i, _)| i == &item) {
-            // Insert before action item, or append if no action item
-            let insert_pos = self.action_item_index.unwrap_or(self.items.len());
-            self.items.insert(insert_pos, (item, true)); // New items are selected by default
+    /// Check an item and move the cursor to it.
+    ///
+    /// If it isn't in the list, it's inserted before the action item if present.
+    pub fn add_item(&mut self, item: &str) {
+        let position = (0..self.items.len())
+            .find(|&i| !self.is_action_item(i) && self.items[i].0 == item)
+            .unwrap_or_else(|| {
+                let end = self.action_item_index.unwrap_or(self.items.len());
+                self.items.insert(end, (item.to_string(), false));
+                if let Some(index) = &mut self.action_item_index {
+                    *index += 1;
+                }
+                end
+            });
 
-            // Update action item index since we inserted before it
-            if let Some(ref mut idx) = self.action_item_index {
-                *idx += 1;
-            }
-
-            // Select the new item
-            self.state.select(Some(insert_pos));
-        }
+        self.items[position].1 = true;
+        self.state.select(Some(position));
     }
 
     /// Handle a key event.
-    pub fn handle_key(&mut self, key: KeyEvent) -> MultiSelectAction {
+    pub fn handle_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.select_previous();
-                MultiSelectAction::None
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.select_next();
-                MultiSelectAction::None
-            }
-            KeyCode::Char(' ') => {
-                self.toggle_current();
-                MultiSelectAction::None
-            }
-            KeyCode::Enter => MultiSelectAction::Confirm,
-            KeyCode::Esc => MultiSelectAction::Cancel,
-            _ => MultiSelectAction::None,
+            KeyCode::Up | KeyCode::Char('k') => self.select_previous(),
+            KeyCode::Down | KeyCode::Char('j') => self.select_next(),
+            KeyCode::Char(' ') => self.toggle_current(),
+            _ => {}
         }
     }
 
     /// Render the widget.
     pub fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool) {
-        let border_style = if focused {
-            Style::default().fg(Color::Cyan)
-        } else {
-            Style::default().fg(Color::DarkGray)
-        };
-
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(border_style)
-            .title(if self.title.is_empty() {
-                String::new()
-            } else {
-                format!(" {} ", self.title)
-            });
+            .border_style(border_style(focused))
+            .title(padded_title(&self.title));
 
-        let action_idx = self.action_item_index;
-        let items: Vec<ListItem> = self
+        let items = self
             .items
             .iter()
             .enumerate()
-            .map(|(i, (item, selected))| {
-                let is_cursor = Some(i) == self.state.selected();
-                let is_action = action_idx == Some(i);
-                let style = if !focused {
-                    // Unfocused: all content muted
-                    Style::default().fg(Color::DarkGray)
-                } else if is_cursor {
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
+            .map(|(i, (item, is_checked))| {
+                let has_cursor = Some(i) == self.state.selected();
+                let style = row_style(focused, has_cursor);
 
-                // Action items don't show a checkbox
-                let checkbox = if is_action {
+                let checkbox = if self.is_action_item(i) {
                     "    "
-                } else if *selected {
+                } else if *is_checked {
                     "[x] "
                 } else {
                     "[ ] "
                 };
-                let cursor = if is_cursor && focused { "> " } else { "  " };
+                let cursor = if has_cursor && focused { "> " } else { "  " };
 
                 ListItem::new(Line::from(vec![
                     Span::styled(cursor, style),
                     Span::styled(checkbox, style),
                     Span::styled(item, style),
                 ]))
-            })
-            .collect();
-
-        let highlight_style = if focused {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD)
-        };
+            });
 
         let list = List::new(items)
             .block(block)
-            .highlight_style(highlight_style);
+            .highlight_style(row_style(focused, true).add_modifier(Modifier::BOLD));
 
         StatefulWidget::render(list, area, buf, &mut self.state);
     }
 }
 
-impl Clone for MultiSelect {
-    fn clone(&self) -> Self {
-        let mut new_ms = Self {
-            items: self.items.clone(),
-            state: ListState::default(),
-            title: self.title.clone(),
-            action_item_index: self.action_item_index,
-        };
-        if let Some(idx) = self.state.selected() {
-            new_ms.state.select(Some(idx));
-        }
-        new_ms
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(items: &[&str]) -> Vec<String> {
+        items.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn test_checked_items_missing_in_the_list_are_added() {
+        let list = MultiSelect::new(labels(&["bug", "ui", "Create new..."]))
+            .with_action_item_last()
+            .with_checked(&labels(&["ui", "from-template"]));
+
+        assert_eq!(list.checked_items(), ["ui", "from-template"]);
+        assert!(!list.is_on_action_item());
+    }
+
+    #[test]
+    fn test_adding_an_existing_item_checks_it() {
+        let mut list = MultiSelect::new(labels(&["bug", "Create new..."])).with_action_item_last();
+        list.add_item("bug");
+        list.add_item("bug");
+        assert_eq!(list.checked_items(), ["bug"]);
     }
 }

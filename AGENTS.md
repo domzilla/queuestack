@@ -4,7 +4,7 @@
 `queuestack` is a minimal, scriptable task and issue tracker optimized for agent-driven project management. Items are stored as plain Markdown files, making them human-readable, grep-friendly, and easy to integrate into any workflow.
 
 ## Tech Stack
-- **Language**: Rust (stable, minimum 1.75)
+- **Language**: Rust (stable, minimum 1.88)
 - **Build**: cargo
 - **Test**: cargo test
 - **Linting**: clippy (pedantic)
@@ -58,12 +58,11 @@ Automated tests go through `TestEnv` (`tests/common/mod.rs`), which redirects bo
 
 ## Dependencies
 - `clap` + `clap_complete` - CLI argument parsing (derive) + shell completions
-- `serde` + `serde_yml` - YAML frontmatter serialization
+- `serde` + `yaml_serde` - YAML frontmatter serialization
 - `toml` - Config file parsing
 - `chrono` - Date/time handling
-- `anyhow` + `thiserror` - Error handling
+- `anyhow` - Error handling
 - `walkdir` - Directory traversal
-- `dirs` - Home directory lookup
 - `rand` - Random ID generation
 - `owo-colors` - Colored terminal output
 - `ratatui` + `crossterm` - Terminal UI (interactive selection, wizard)
@@ -151,7 +150,7 @@ All non-interactive outputs (`--no-interactive` flag) must be **plain, scriptabl
 
 - **No ANSI color codes** - Output must be plain text without escape sequences
 - **No headers or labels** - Just the data, one item per line
-- **No explanatory messages** - Except for empty results ("No items found.")
+- **No explanatory messages** - Except for empty results ("No items found.", "No labels found.", "No categories found.", "No attachments.", "No templates found."). `search` fails with "No items found matching …" instead. The Mac app matches these messages.
 - **Newline-terminated** - Every output ends with a newline for proper piping
 
 ### Output Formats by Command
@@ -223,7 +222,7 @@ Note: Category is NOT stored in frontmatter - it's derived from the item's folde
 
 **Attachment format**: File attachments use format `{counter}-{name}.{ext}` (e.g., `1-screenshot.png`). The files are stored in a `.attachments/` sibling directory.
 
-**Label/Category Normalization**: Non-alphanumeric characters (except `-` and `_`) in labels and categories are silently replaced with hyphens (`my label` → `my-label`, `level1/level2` → `level1-level2`).
+**Label/Category Normalization**: Non-alphanumeric characters (except `-` and `_`) in labels and categories are silently replaced with hyphens, and letters are lowercased (`My Label` → `my-label`, `level1/level2` → `level1-level2`).
 
 ## ID Generation
 Default pattern `%y%m%d-%T%RRR` produces IDs like `260109-0A2B3C4`:
@@ -254,7 +253,7 @@ Project values override global values when set.
 When adding a new config option:
 1. Add the field to both `GlobalConfig` and `ProjectConfig`
 2. Add resolution logic in `Config` (merged config) - project overrides global
-3. Update both `save_with_comments()` methods to include documentation
+3. Add it to `REQUIRED_FIELDS` or `OPTIONAL_FIELDS` in `config/global.rs`, and to the documented templates in `GlobalConfig::save()` and `ProjectConfig::save_with_comments()`
 4. Update test harness builders in `tests/common/mod.rs`
 
 ## Style & Conventions
@@ -275,7 +274,7 @@ queuestack is distributed via Homebrew tap: `domzilla/tap`
 
 ### Release Workflow
 
-Releases are automated via GitHub Actions (`.github/workflows/release.yml`):
+Releases are automated via GitHub Actions (`.github/workflows/homebrew-tap.yaml` and `github-release-linux.yaml`):
 
 1. **Bump version** in `Cargo.toml`
 2. **Commit**: `git commit -am "Bump version to X.Y.Z"`
@@ -296,8 +295,9 @@ Releases are automated via GitHub Actions (`.github/workflows/release.yml`):
 
 | File | Purpose |
 |------|---------|
-| `.homebrew-publish` | Config for `homebrew-publish` script |
-| `.github/workflows/release.yml` | GitHub Actions bottle build workflow |
+| `.publish` | Config for the publish script |
+| `.github/workflows/homebrew-tap.yaml` | GitHub Actions bottle build workflow |
+| `.github/workflows/github-release-linux.yaml` | GitHub Actions Linux build workflow |
 
 ### GitHub Secrets Required
 

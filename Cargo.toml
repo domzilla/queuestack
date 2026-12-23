@@ -2,7 +2,7 @@
 name = "queuestack"
 version = "0.5.7"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.88"
 authors = ["Dominic Rodemer"]
 license = "MIT"
 description = "Minimal, scriptable task and issue tracker for agent-driven workflows"
@@ -19,13 +19,11 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive", "color"] }
 clap_complete = "4"
 serde = { version = "1", features = ["derive"] }
-serde_yml = "0.0"
+yaml_serde = "0.10"
 toml = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
-thiserror = "2"
 walkdir = "2"
-dirs = "6"
 rand = "0.9"
 owo-colors = "4"
 ratatui = "0.29"
@@ -35,7 +33,6 @@ shlex = "1"
 
 [dev-dependencies]
 tempfile = "3"
-walkdir = "2"
 assert_cmd = "2"
 predicates = "3"
 

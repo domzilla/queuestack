@@ -10,22 +10,15 @@ mod common;
 
 use std::fs;
 
-use assert_cmd::Command;
-use common::{create_test_item, create_test_item_with_attachments, GlobalConfigBuilder, TestEnv};
+use common::{
+    create_archived_item, create_test_item, create_test_item_with_attachments,
+    create_test_template, qs_cmd, qs_stdout, setup_test_env_non_interactive,
+};
 use predicates::prelude::*;
-use queuestack::commands;
 
 // =============================================================================
 // Helper Functions
 // =============================================================================
-
-/// Creates a qs command configured to run in the test environment.
-fn qs_cmd(env: &TestEnv) -> Command {
-    let mut cmd = Command::cargo_bin("qs").unwrap();
-    cmd.current_dir(env.project_dir.path());
-    cmd.env("HOME", env.home_dir.path());
-    cmd
-}
 
 // =============================================================================
 // list --no-interactive Output Tests
@@ -33,32 +26,20 @@ fn qs_cmd(env: &TestEnv) -> Command {
 
 #[test]
 fn test_list_items_output_plain_paths() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
-    create_test_item(&env, "260101-AAA", "First Task", "open", &[], None);
     create_test_item(&env, "260102-BBB", "Second Task", "open", &[], None);
+    create_test_item(&env, "260101-AAA", "First Task", "open", &[], Some("bugs"));
 
-    qs_cmd(&env)
-        .args(["list", "--no-interactive"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("queuestack/260101-AAA-first-task.md"))
-        .stdout(predicate::str::contains("queuestack/260102-BBB-second-task.md"))
-        // No headers or explanatory text
-        .stdout(predicate::str::contains("ID").not())
-        .stdout(predicate::str::contains("Title").not())
-        .stdout(predicate::str::contains("Status").not())
-        .stdout(predicate::str::contains("Items:").not())
-        .stdout(predicate::str::contains("Found").not());
+    assert_eq!(
+        qs_stdout(&env, &["list", "--no-interactive"]),
+        "queuestack/bugs/260101-AAA-first-task.md\nqueuestack/260102-BBB-second-task.md\n"
+    );
 }
 
 #[test]
 fn test_list_items_empty_no_extra_output() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     // Empty list should just print "No items found." - nothing else
     qs_cmd(&env)
@@ -68,85 +49,35 @@ fn test_list_items_empty_no_extra_output() {
         .stdout(predicate::str::is_match(r"^No items found\.\n$").unwrap());
 }
 
-#[test]
-fn test_list_items_one_per_line() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
-
-    create_test_item(&env, "260101-AAA", "Task One", "open", &[], None);
-    create_test_item(&env, "260102-BBB", "Task Two", "open", &[], None);
-    create_test_item(&env, "260103-CCC", "Task Three", "open", &[], None);
-
-    let output = qs_cmd(&env)
-        .args(["list", "--no-interactive"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-
-    let stdout = String::from_utf8_lossy(&output);
-    let lines: Vec<&str> = stdout.lines().collect();
-
-    // Should be exactly 3 lines (one per item)
-    assert_eq!(lines.len(), 3, "Expected 3 lines, got: {:?}", lines);
-
-    // Each line should be a path
-    for line in &lines {
-        assert!(
-            line.ends_with(".md"),
-            "Each line should be a .md file path, got: {}",
-            line
-        );
-        assert!(
-            !line.contains("  "),
-            "Lines should not have double spaces (no table formatting): {}",
-            line
-        );
-    }
-}
-
 // =============================================================================
 // list --labels --no-interactive Output Tests
 // =============================================================================
 
+/// Labels of closed items are listed too, those with the most open items first
 #[test]
 fn test_list_labels_output_plain_format() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
-    create_test_item(&env, "260101-AAA", "Bug Task", "open", &["bug"], None);
+    create_test_item(&env, "260101-AAA", "A", "open", &["bug", "urgent"], None);
     create_test_item(
         &env,
         "260102-BBB",
-        "Feature Task",
+        "B",
         "open",
         &["feature", "urgent"],
         None,
     );
+    create_archived_item(&env, "260103-CCC", "C", &["archived", "bug"], None);
 
-    qs_cmd(&env)
-        .args(["list", "--labels", "--no-interactive"])
-        .assert()
-        .success()
-        // Should have plain label names, no counts
-        .stdout(predicate::str::contains("bug"))
-        .stdout(predicate::str::contains("feature"))
-        .stdout(predicate::str::contains("urgent"))
-        .stdout(predicate::str::contains("(").not()) // No count suffix
-        // No headers
-        .stdout(predicate::str::contains("Labels:").not())
-        .stdout(predicate::str::contains("Count").not())
-        .stdout(predicate::str::contains("Open items").not());
+    assert_eq!(
+        qs_stdout(&env, &["list", "--labels", "--no-interactive"]),
+        "urgent\nbug\nfeature\narchived\n"
+    );
 }
 
 #[test]
 fn test_list_labels_empty_no_extra_output() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     // Item with no labels
     create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
@@ -158,118 +89,30 @@ fn test_list_labels_empty_no_extra_output() {
         .stdout(predicate::str::is_match(r"^No labels found\.\n$").unwrap());
 }
 
-#[test]
-fn test_list_labels_one_per_line() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
-
-    create_test_item(
-        &env,
-        "260101-AAA",
-        "Task",
-        "open",
-        &["bug", "feature", "urgent"],
-        None,
-    );
-
-    let output = qs_cmd(&env)
-        .args(["list", "--labels", "--no-interactive"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-
-    let stdout = String::from_utf8_lossy(&output);
-    let lines: Vec<&str> = stdout.lines().collect();
-
-    assert_eq!(lines.len(), 3, "Expected 3 lines (one per label)");
-
-    // Each line should be a plain label name without count
-    for line in &lines {
-        assert!(
-            !line.contains(" ("),
-            "Each line should be a plain label name, got: {}",
-            line
-        );
-    }
-}
-
-#[test]
-fn test_list_labels_includes_closed_labels_with_zero_count() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
-
-    // Create open item with one label
-    create_test_item(&env, "260101-AAA", "Open Task", "open", &["active"], None);
-
-    // Create closed item with different label
-    create_test_item(
-        &env,
-        "260102-BBB",
-        "Closed Task",
-        "closed",
-        &["archived"],
-        None,
-    );
-    fs::rename(
-        env.stack_path().join("260102-BBB-closed-task.md"),
-        env.archive_path().join("260102-BBB-closed-task.md"),
-    )
-    .expect("move to archive");
-
-    let output = qs_cmd(&env)
-        .args(["list", "--labels", "--no-interactive"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-
-    let stdout = String::from_utf8_lossy(&output);
-
-    // Labels from closed items should still appear (without counts)
-    assert!(stdout.contains("active"), "Should show open label");
-    assert!(stdout.contains("archived"), "Should show closed labels");
-    assert!(
-        !stdout.contains("("),
-        "Non-interactive output should not contain counts"
-    );
-}
-
 // =============================================================================
 // list --categories --no-interactive Output Tests
 // =============================================================================
 
+/// Categories of closed items are listed too, those with the most open items first
 #[test]
 fn test_list_categories_output_plain_format() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
-    create_test_item(&env, "260101-AAA", "Bug", "open", &[], Some("bugs"));
-    create_test_item(&env, "260102-BBB", "Feature", "open", &[], Some("features"));
+    create_test_item(&env, "260101-AAA", "A", "open", &[], None);
+    create_test_item(&env, "260102-BBB", "B", "open", &[], Some("bugs"));
+    create_test_item(&env, "260103-CCC", "C", "open", &[], Some("features"));
+    create_test_item(&env, "260104-DDD", "D", "open", &[], Some("features"));
+    create_archived_item(&env, "260105-EEE", "E", &[], Some("archived"));
 
-    qs_cmd(&env)
-        .args(["list", "--categories", "--no-interactive"])
-        .assert()
-        .success()
-        // Should have plain category names, no counts
-        .stdout(predicate::str::contains("bugs"))
-        .stdout(predicate::str::contains("features"))
-        .stdout(predicate::str::contains("(").not()) // No count suffix
-        // No headers
-        .stdout(predicate::str::contains("Categories:").not())
-        .stdout(predicate::str::contains("Count").not());
+    assert_eq!(
+        qs_stdout(&env, &["list", "--categories", "--no-interactive"]),
+        "features\nbugs\narchived\n"
+    );
 }
 
 #[test]
 fn test_list_categories_uncategorized_format() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     // Item without category — should not appear in non-interactive output
     create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
@@ -278,15 +121,12 @@ fn test_list_categories_uncategorized_format() {
         .args(["list", "--categories", "--no-interactive"])
         .assert()
         .success()
-        // Uncategorized items are skipped in non-interactive output
-        .stdout(predicate::str::contains("Uncategorized").not());
+        .stdout("");
 }
 
 #[test]
 fn test_list_categories_empty_no_extra_output() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     // No items at all
     qs_cmd(&env)
@@ -296,94 +136,13 @@ fn test_list_categories_empty_no_extra_output() {
         .stdout(predicate::str::is_match(r"^No categories found\.\n$").unwrap());
 }
 
-#[test]
-fn test_list_categories_includes_closed_categories_with_zero_count() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
-
-    // Create open item with one category
-    create_test_item(&env, "260101-AAA", "Open Task", "open", &[], Some("active"));
-
-    // Create closed item with different category
-    create_test_item(
-        &env,
-        "260102-BBB",
-        "Closed Task",
-        "closed",
-        &[],
-        Some("archived"),
-    );
-    // Move to archive preserving category structure
-    let archive_category_dir = env.archive_path().join("archived");
-    fs::create_dir_all(&archive_category_dir).expect("create archive category dir");
-    fs::rename(
-        env.stack_path().join("archived/260102-BBB-closed-task.md"),
-        archive_category_dir.join("260102-BBB-closed-task.md"),
-    )
-    .expect("move to archive");
-
-    let output = qs_cmd(&env)
-        .args(["list", "--categories", "--no-interactive"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-
-    let stdout = String::from_utf8_lossy(&output);
-
-    // Categories from closed items should still appear (without counts)
-    assert!(stdout.contains("active"), "Should show open category");
-    assert!(stdout.contains("archived"), "Should show closed categories");
-    assert!(
-        !stdout.contains("("),
-        "Non-interactive output should not contain counts"
-    );
-}
-
-#[test]
-fn test_list_categories_one_per_line() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
-
-    create_test_item(&env, "260101-AAA", "Bug", "open", &[], Some("bugs"));
-    create_test_item(&env, "260102-BBB", "Feature", "open", &[], Some("features"));
-    create_test_item(&env, "260103-CCC", "Uncategorized", "open", &[], None);
-
-    let output = qs_cmd(&env)
-        .args(["list", "--categories", "--no-interactive"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-
-    let stdout = String::from_utf8_lossy(&output);
-    let lines: Vec<&str> = stdout.lines().collect();
-
-    // Only real categories (bugs, features) — uncategorized items are skipped
-    assert_eq!(lines.len(), 2, "Expected 2 lines (one per real category)");
-
-    for line in &lines {
-        assert!(
-            !line.contains(" ("),
-            "Each line should be a plain category name, got: {}",
-            line
-        );
-    }
-}
-
 // =============================================================================
 // list --attachments --id <ID> Output Tests
 // =============================================================================
 
 #[test]
 fn test_list_attachments_output_plain_format() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     create_test_item_with_attachments(
         &env,
@@ -409,9 +168,7 @@ fn test_list_attachments_output_plain_format() {
 
 #[test]
 fn test_list_attachments_empty_no_extra_output() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
 
@@ -423,39 +180,8 @@ fn test_list_attachments_empty_no_extra_output() {
 }
 
 #[test]
-fn test_list_attachments_one_per_line() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
-
-    create_test_item_with_attachments(
-        &env,
-        "260101-AAA",
-        "Task",
-        "open",
-        &["1-file1.png", "2-file2.pdf", "https://example.com/link"],
-        None,
-    );
-
-    let output = qs_cmd(&env)
-        .args(["list", "--attachments", "--id", "260101"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-
-    let stdout = String::from_utf8_lossy(&output);
-    let lines: Vec<&str> = stdout.lines().collect();
-
-    assert_eq!(lines.len(), 3, "Expected 3 lines (one per attachment)");
-}
-
-#[test]
 fn test_list_attachments_requires_id() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     qs_cmd(&env)
         .args(["list", "--attachments"])
@@ -470,9 +196,7 @@ fn test_list_attachments_requires_id() {
 
 #[test]
 fn test_list_meta_output_plain_format() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(
         &env,
@@ -502,9 +226,7 @@ fn test_list_meta_output_plain_format() {
 
 #[test]
 fn test_list_meta_empty_labels() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
 
@@ -527,9 +249,7 @@ fn test_list_meta_empty_labels() {
 
 #[test]
 fn test_list_meta_no_category() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
 
@@ -552,9 +272,7 @@ fn test_list_meta_no_category() {
 
 #[test]
 fn test_list_meta_requires_id() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     qs_cmd(&env)
         .args(["list", "--meta"])
@@ -565,9 +283,7 @@ fn test_list_meta_requires_id() {
 
 #[test]
 fn test_list_meta_with_attachments() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     create_test_item_with_attachments(
         &env,
@@ -592,82 +308,26 @@ fn test_list_meta_with_attachments() {
 // =============================================================================
 
 #[test]
-fn test_all_outputs_no_ansi_codes_when_not_tty() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+fn test_data_outputs_are_plain_lines() {
+    let env = setup_test_env_non_interactive();
 
-    create_test_item(&env, "260101-AAA", "Task", "open", &["bug"], Some("bugs"));
+    create_test_item_with_attachments(&env, "260101-AAA", "Task", "open", &["1-a.png"], None);
+    create_test_item(&env, "260102-BBB", "Other", "open", &["bug"], Some("bugs"));
+    create_test_template(&env, "260103-CCC", "Template", &[], None);
 
-    // Check list items
-    let output = qs_cmd(&env)
-        .args(["list", "--no-interactive"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    assert!(
-        !output.contains(&0x1b),
-        "list output should not contain ANSI escape codes"
-    );
-
-    // Check list labels
-    let output = qs_cmd(&env)
-        .args(["list", "--labels", "--no-interactive"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    assert!(
-        !output.contains(&0x1b),
-        "list --labels output should not contain ANSI escape codes"
-    );
-
-    // Check list categories
-    let output = qs_cmd(&env)
-        .args(["list", "--categories", "--no-interactive"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    assert!(
-        !output.contains(&0x1b),
-        "list --categories output should not contain ANSI escape codes"
-    );
-}
-
-#[test]
-fn test_output_ends_with_newline() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
-
-    create_test_item(&env, "260101-AAA", "Task", "open", &["bug"], Some("bugs"));
-
-    // All outputs should end with a newline for proper piping
     for args in [
         vec!["list", "--no-interactive"],
         vec!["list", "--labels", "--no-interactive"],
         vec!["list", "--categories", "--no-interactive"],
+        vec!["list", "--templates", "--no-interactive"],
         vec!["list", "--attachments", "--id", "260101"],
         vec!["list", "--meta", "--id", "260101"],
+        vec!["search", "task", "--no-interactive"],
+        vec!["new", "Task", "--no-interactive"],
     ] {
-        let output = qs_cmd(&env)
-            .args(&args)
-            .assert()
-            .success()
-            .get_output()
-            .stdout
-            .clone();
-
-        assert!(
-            output.ends_with(b"\n"),
-            "{:?} output should end with newline",
-            args
-        );
+        let stdout = qs_stdout(&env, &args);
+        assert!(stdout.ends_with('\n'), "{args:?} should end with a newline");
+        assert!(!stdout.contains('\x1b'), "{args:?} should not be colored");
     }
 }
 
@@ -677,9 +337,7 @@ fn test_output_ends_with_newline() {
 
 #[test]
 fn test_list_attachments_with_file_option() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     let item_path = create_test_item_with_attachments(
         &env,
@@ -705,9 +363,7 @@ fn test_list_attachments_with_file_option() {
 
 #[test]
 fn test_list_meta_with_file_option() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     let item_path = create_test_item(
         &env,
@@ -731,9 +387,7 @@ fn test_list_meta_with_file_option() {
 
 #[test]
 fn test_update_with_file_option() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     let item_path = create_test_item(&env, "260101-AAA", "Original Title", "open", &[], None);
 
@@ -756,9 +410,7 @@ fn test_update_with_file_option() {
 
 #[test]
 fn test_close_with_file_option() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     let item_path = create_test_item(&env, "260101-AAA", "Task to Close", "open", &[], None);
 
@@ -778,9 +430,7 @@ fn test_close_with_file_option() {
 
 #[test]
 fn test_reopen_with_file_option() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     // Create and close an item
     create_test_item(&env, "260101-AAA", "Task to Reopen", "open", &[], None);
@@ -809,9 +459,7 @@ fn test_reopen_with_file_option() {
 
 #[test]
 fn test_file_and_id_mutually_exclusive() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     let item_path = create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
 
@@ -826,15 +474,12 @@ fn test_file_and_id_mutually_exclusive() {
             item_path.to_str().unwrap(),
         ])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("cannot be used with"));
+        .code(2);
 }
 
 #[test]
 fn test_file_option_relative_path() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Task", "open", &["bug"], None);
 
@@ -849,13 +494,11 @@ fn test_file_option_relative_path() {
 
 #[test]
 fn test_file_option_nonexistent_file() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init");
+    let env = setup_test_env_non_interactive();
 
     qs_cmd(&env)
         .args(["list", "--meta", "--file", "queuestack/nonexistent-file.md"])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("not found").or(predicate::str::contains("No such file")));
+        .code(1)
+        .stdout("");
 }

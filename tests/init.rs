@@ -42,11 +42,7 @@ fn test_init_fails_without_global_config() {
     let result = commands::init();
     assert!(result.is_err(), "init should fail without global config");
 
-    let err = result.unwrap_err().to_string();
-    assert!(
-        err.contains("qs setup"),
-        "Error should mention running 'qs setup': {err}"
-    );
+    assert!(!env.project_config_path().exists());
 }
 
 #[test]

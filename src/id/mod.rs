@@ -17,30 +17,26 @@ pub mod base32;
 use std::fmt::Write;
 
 use chrono::{Datelike, Timelike, Utc};
-use rand::Rng;
 
 /// Default ID pattern: YYMMDD-TTTTRRR
 pub const DEFAULT_PATTERN: &str = "%y%m%d-%T%RRR";
 
-/// Extracts the ID from an item filename.
-///
-/// Given a filename like `260109-02F7K9M-some-title.md`, extracts `260109-02F7K9M`.
-/// Returns `None` if the filename doesn't match the expected format.
-pub fn extract_from_filename(filename: &str) -> Option<&str> {
-    // Remove extension if present
-    let stem = filename.strip_suffix(".md").unwrap_or(filename);
+/// Width of the encoded time: 32^4 is more than the 86,400 seconds of a day
+const TIME_WIDTH: usize = 4;
 
-    // Split into parts: date-time-rest
+/// Extracts an ID in the default format from the stem of an item's filename.
+///
+/// Given a stem like `260109-02F7K9M-some-title`, extracts `260109-02F7K9M`.
+/// Returns `None` if the ID was generated with a pattern of a different shape.
+pub fn extract_from_file_stem(stem: &str) -> Option<&str> {
     let mut parts = stem.splitn(3, '-');
     let date_part = parts.next()?;
     let time_part = parts.next()?;
 
-    // Validate date part is 6 digits (YYMMDD)
     if date_part.len() != 6 || !date_part.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
 
-    // The ID is date-time
     let id_end = date_part.len() + 1 + time_part.len();
     Some(&stem[..id_end])
 }
@@ -61,39 +57,28 @@ pub fn generate(pattern: &str) -> String {
         if c == '%' {
             match chars.next() {
                 Some('y') => {
-                    // 2-digit year
                     let _ = write!(result, "{:02}", now.year() % 100);
                 }
                 Some('m') => {
-                    // 2-digit month
                     let _ = write!(result, "{:02}", now.month());
                 }
                 Some('d') => {
-                    // 2-digit day
                     let _ = write!(result, "{:02}", now.day());
                 }
                 Some('j') => {
-                    // Day of year (001-366)
                     let _ = write!(result, "{:03}", now.ordinal());
                 }
                 Some('T') => {
-                    // Base32 time: seconds since midnight UTC (4 chars)
-                    let seconds_since_midnight = u64::from(now.hour()) * 3600
-                        + u64::from(now.minute()) * 60
-                        + u64::from(now.second());
-                    result.push_str(&base32::encode(seconds_since_midnight, 4));
+                    let seconds = u64::from(now.num_seconds_from_midnight());
+                    result.push_str(&base32::encode(seconds, TIME_WIDTH));
                 }
                 Some('R') => {
-                    // Count consecutive R's to determine random length
                     let mut count = 1;
-                    while chars.peek() == Some(&'R') {
-                        chars.next();
+                    while chars.next_if_eq(&'R').is_some() {
                         count += 1;
                     }
-                    // Generate random bytes and encode
-                    let mut rng = rand::rng();
-                    let random_bytes: Vec<u8> = (0..count).map(|_| rng.random()).collect();
-                    result.push_str(&base32::encode_bytes(&random_bytes, count));
+                    let random_bytes: Vec<u8> = (0..count).map(|_| rand::random()).collect();
+                    result.push_str(&base32::encode_bytes(&random_bytes));
                 }
                 Some('%') | None => {
                     result.push('%');
@@ -164,25 +149,21 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_from_filename() {
+    fn test_extract_from_file_stem() {
         assert_eq!(
-            extract_from_filename("260109-02F7K9M-some-title.md"),
+            extract_from_file_stem("260109-02F7K9M-some-title"),
             Some("260109-02F7K9M")
         );
         assert_eq!(
-            extract_from_filename("260109-02F7K9M.md"),
-            Some("260109-02F7K9M")
-        );
-        assert_eq!(
-            extract_from_filename("260109-02F7K9M-title"),
+            extract_from_file_stem("260109-02F7K9M"),
             Some("260109-02F7K9M")
         );
     }
 
     #[test]
-    fn test_extract_from_filename_invalid() {
-        assert_eq!(extract_from_filename("invalid.md"), None);
-        assert_eq!(extract_from_filename("26010-02F7K9M.md"), None); // 5 digits
-        assert_eq!(extract_from_filename("abcdef-02F7K9M.md"), None); // non-numeric
+    fn test_extract_from_file_stem_invalid() {
+        assert_eq!(extract_from_file_stem("invalid"), None);
+        assert_eq!(extract_from_file_stem("26010-02F7K9M"), None); // 5 digits
+        assert_eq!(extract_from_file_stem("abcdef-02F7K9M"), None); // non-numeric
     }
 }

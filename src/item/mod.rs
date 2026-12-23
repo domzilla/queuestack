@@ -19,12 +19,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use self::{
-    search::{
-        matches_any_label, matches_author_filter, matches_category_filter, matches_filter,
-        matches_query, matches_search_text, FilterCriteria,
-    },
+    search::{matches_filter, matches_query, FilterCriteria},
     slug::slugify,
 };
+use crate::constants::ITEM_FILE_EXTENSION;
 
 /// Normalizes a label or category by replacing invalid characters with hyphens
 /// and converting to lowercase.
@@ -46,7 +44,7 @@ pub fn normalize_identifier(s: &str) -> String {
 }
 
 /// Item status
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     #[default]
@@ -57,11 +55,11 @@ pub enum Status {
 
 impl fmt::Display for Status {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Open => write!(f, "open"),
-            Self::Closed => write!(f, "closed"),
-            Self::Template => write!(f, "template"),
-        }
+        f.pad(match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+            Self::Template => "template",
+        })
     }
 }
 
@@ -88,9 +86,28 @@ pub struct Frontmatter {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
 
-    /// Attached files (relative paths) and URLs
+    /// Names of the files in the attachment directory, and URLs
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+
+    /// Fields queuestack doesn't know, as they are written in the file.
+    ///
+    /// Kept as text: parsing and serializing them would change values like `1.10`.
+    #[serde(skip)]
+    pub extra: String,
+}
+
+impl Frontmatter {
+    /// Names of the fields above, as written to the file
+    pub(crate) const FIELDS: &'static [&'static str] = &[
+        "id",
+        "title",
+        "author",
+        "created_at",
+        "status",
+        "labels",
+        "attachments",
+    ];
 }
 
 /// A complete item with frontmatter and body
@@ -108,8 +125,7 @@ pub struct Item {
 
 impl Item {
     /// Creates a new item with the given frontmatter
-    #[allow(clippy::missing_const_for_fn)] // String::new() is not const in stable Rust
-    pub fn new(frontmatter: Frontmatter) -> Self {
+    pub const fn new(frontmatter: Frontmatter) -> Self {
         Self {
             frontmatter,
             body: String::new(),
@@ -141,11 +157,12 @@ impl Item {
 
     /// Returns the filename for this item: `{id}-{slug}.md`
     pub fn filename(&self) -> String {
-        let slug = slugify(&self.frontmatter.title);
+        let id = self.id();
+        let slug = slugify(self.title());
         if slug.is_empty() {
-            format!("{}.md", self.frontmatter.id)
+            format!("{id}.{ITEM_FILE_EXTENSION}")
         } else {
-            format!("{}-{slug}.md", self.frontmatter.id)
+            format!("{id}-{slug}.{ITEM_FILE_EXTENSION}")
         }
     }
 
@@ -180,7 +197,7 @@ impl Item {
     }
 
     /// Sets the status
-    pub fn set_status(&mut self, status: Status) {
+    pub const fn set_status(&mut self, status: Status) {
         self.frontmatter.status = status;
     }
 
@@ -189,7 +206,7 @@ impl Item {
         self.frontmatter.title = title;
     }
 
-    /// Adds a label (normalizes spaces to hyphens)
+    /// Adds a normalized label, unless the item already has it
     pub fn add_label(&mut self, label: &str) {
         let label = normalize_identifier(label);
         if !label.is_empty() && !self.frontmatter.labels.contains(&label) {
@@ -197,19 +214,24 @@ impl Item {
         }
     }
 
-    /// Removes a label
-    pub fn remove_label(&mut self, label: &str) {
-        self.frontmatter.labels.retain(|l| l != label);
+    /// Removes a label and returns whether the item had it.
+    ///
+    /// Labels written by hand may not be normalized, so an exact match takes precedence.
+    pub fn remove_label(&mut self, label: &str) -> bool {
+        let labels = &mut self.frontmatter.labels;
+        let count = labels.len();
+        if labels.iter().any(|l| l == label) {
+            labels.retain(|l| l != label);
+        } else {
+            let normalized = normalize_identifier(label);
+            labels.retain(|l| normalize_identifier(l) != normalized);
+        }
+        labels.len() != count
     }
 
-    /// Returns the attachment directory for this item.
-    ///
-    /// The attachment directory is a sibling directory named `{item-stem}.attachments/`.
-    /// Returns `None` if the item has no path set.
-    pub fn attachment_dir(&self) -> Option<PathBuf> {
-        self.path
-            .as_ref()
-            .map(|p| crate::storage::attachment_dir_for_item(p))
+    /// Replaces the labels, which are taken as they are
+    pub fn set_labels(&mut self, labels: Vec<String>) {
+        self.frontmatter.labels = labels;
     }
 
     /// Returns the attachments
@@ -233,19 +255,12 @@ impl Item {
         }
     }
 
-    /// Returns the next attachment counter for this item
-    ///
-    /// Parses existing attachment filenames to find the highest counter and returns max + 1.
-    /// Uses `AttachmentFileName::parse()` as the single source of truth for the naming convention.
+    /// Returns the next attachment counter: the highest one in the `{counter}-{name}` attachments + 1
     pub fn next_attachment_counter(&self) -> u32 {
-        use crate::storage::AttachmentFileName;
-
-        self.frontmatter
-            .attachments
+        self.attachments()
             .iter()
             .filter(|a| !is_url(a))
-            .filter_map(|a| AttachmentFileName::parse(a))
-            .map(|af| af.counter)
+            .filter_map(|a| a.split_once('-')?.0.parse::<u32>().ok())
             .max()
             .map_or(1, |n| n + 1)
     }
@@ -275,7 +290,28 @@ mod tests {
             status: Status::Open,
             labels: vec![],
             attachments: vec![],
+            extra: String::new(),
         }
+    }
+
+    #[test]
+    fn test_add_label_normalizes_and_ignores_duplicates() {
+        let mut item = Item::new(sample_frontmatter("260109-AAA"));
+        for label in ["My Label", "my-label", "my label"] {
+            item.add_label(label);
+        }
+        assert_eq!(item.labels(), ["my-label"]);
+    }
+
+    #[test]
+    fn test_remove_label_prefers_exact_match() {
+        let mut item = Item::new(sample_frontmatter("260109-AAA"));
+        item.set_labels(vec!["My Label".to_string(), "my-label".to_string()]);
+        assert!(item.remove_label("my-label"));
+        assert_eq!(item.labels(), ["My Label"]);
+        assert!(item.remove_label("my label"));
+        assert!(item.labels().is_empty());
+        assert!(!item.remove_label("my-label"));
     }
 
     #[test]
@@ -323,28 +359,6 @@ mod tests {
         assert!(!is_url("/path/to/file.txt"));
         assert!(!is_url("relative/path.md"));
         assert!(!is_url("ftp://example.com")); // Only http(s) are URLs
-    }
-
-    #[test]
-    fn test_attachments_getter() {
-        let mut fm = sample_frontmatter("260109-AAA");
-        fm.attachments = vec!["file.txt".to_string(), "https://example.com".to_string()];
-        let item = Item::new(fm);
-        assert_eq!(item.attachments().len(), 2);
-        assert_eq!(item.attachments()[0], "file.txt");
-    }
-
-    #[test]
-    fn test_add_attachment() {
-        let fm = sample_frontmatter("260109-AAA");
-        let mut item = Item::new(fm);
-        assert!(item.attachments().is_empty());
-
-        item.add_attachment("1-test.txt".to_string());
-        assert_eq!(item.attachments().len(), 1);
-
-        item.add_attachment("https://example.com".to_string());
-        assert_eq!(item.attachments().len(), 2);
     }
 
     #[test]

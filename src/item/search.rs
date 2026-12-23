@@ -6,46 +6,31 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use super::Item;
-
-// =============================================================================
-// Filter Criteria
-// =============================================================================
+use super::{normalize_identifier, Item};
+use crate::constants::UNCATEGORIZED;
 
 /// Unified filter criteria for item filtering.
 ///
 /// Used by both CLI commands (`qs list`) and TUI filter overlay.
 /// All fields are optional - empty/None means "match all".
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FilterCriteria {
-    /// Text search query (matches title, ID, and optionally body).
+    /// Text search query (matches title, ID, and body).
     pub search: String,
     /// Labels to filter by (OR logic - item must have ANY of these).
     pub labels: Vec<String>,
-    /// Category to filter by (exact match, case-insensitive).
+    /// Category to filter by, or "uncategorized" for items without one.
     pub category: Option<String>,
     /// Author to filter by (substring match, case-insensitive).
     pub author: Option<String>,
 }
 
 impl FilterCriteria {
-    /// Creates empty filter criteria (matches everything).
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Returns true if no filters are active.
     pub fn is_empty(&self) -> bool {
-        self.search.is_empty()
-            && self.labels.is_empty()
-            && self.category.is_none()
-            && self.author.is_none()
+        *self == Self::default()
     }
 }
-
-// =============================================================================
-// Filter Matching
-// =============================================================================
 
 /// Checks if an item matches the filter criteria.
 ///
@@ -56,117 +41,44 @@ impl FilterCriteria {
 /// * `criteria` - Filter criteria to match against
 /// * `item_category` - The item's category (derived from path, not stored in item)
 pub fn matches_filter(item: &Item, criteria: &FilterCriteria, item_category: Option<&str>) -> bool {
-    // Search filter (always full-text in filter context)
-    if !criteria.search.is_empty()
-        && !matches_search_text(item.title(), item.id(), &item.body, &criteria.search)
-    {
-        return false;
-    }
-
-    // Label filter (OR logic - item must have ANY of the specified labels)
-    if !criteria.labels.is_empty() && !matches_labels(item, &criteria.labels) {
-        return false;
-    }
-
-    // Category filter (case-insensitive, with "uncategorized" special case)
-    if let Some(ref filter_cat) = criteria.category {
-        if !matches_category(item_category, filter_cat) {
-            return false;
-        }
-    }
-
-    // Author filter (case-insensitive substring match)
-    if let Some(ref filter_author) = criteria.author {
-        if !matches_author(item, filter_author) {
-            return false;
-        }
-    }
-
-    true
+    (criteria.search.is_empty() || matches_query(item, &criteria.search, true))
+        && (criteria.labels.is_empty() || matches_any_label(item.labels(), &criteria.labels))
+        && criteria
+            .category
+            .as_ref()
+            .is_none_or(|category| matches_category(item_category, category))
+        && criteria.author.as_ref().is_none_or(|author| {
+            item.author()
+                .to_lowercase()
+                .contains(&author.to_lowercase())
+        })
 }
 
-// =============================================================================
-// Individual Filter Predicates (public for TUI reuse)
-// =============================================================================
-
-/// Checks if text fields match search query (case-insensitive).
-///
-/// Returns true if any of title, ID, or body contain the query.
-pub fn matches_search_text(title: &str, id: &str, body: &str, query: &str) -> bool {
-    let query_lower = query.to_lowercase();
-
-    title.to_lowercase().contains(&query_lower)
-        || id.to_lowercase().contains(&query_lower)
-        || body.to_lowercase().contains(&query_lower)
-}
-
-/// Checks if item has ANY of the specified labels (OR logic, case-insensitive).
-pub fn matches_any_label(item_labels: &[String], filter_labels: &[String]) -> bool {
-    filter_labels
-        .iter()
-        .any(|filter| item_labels.iter().any(|l| l.eq_ignore_ascii_case(filter)))
-}
-
-/// Checks if item's category matches the filter (case-insensitive).
-///
-/// Handles "uncategorized" as a special case for items with no category.
-pub fn matches_category_filter(item_category: Option<&str>, filter_category: &str) -> bool {
-    item_category.map_or_else(
-        || filter_category.eq_ignore_ascii_case("uncategorized"),
-        |cat| cat.eq_ignore_ascii_case(filter_category),
-    )
-}
-
-/// Checks if author matches filter (case-insensitive substring).
-pub fn matches_author_filter(item_author: &str, filter_author: &str) -> bool {
-    item_author
-        .to_lowercase()
-        .contains(&filter_author.to_lowercase())
-}
-
-// Internal wrappers for Item
-fn matches_labels(item: &Item, labels: &[String]) -> bool {
-    matches_any_label(item.labels(), labels)
+/// Labels and filters are both normalized: the filter is typed like the label was when it was
+/// added, and labels edited by hand may not be normalized.
+fn matches_any_label(item_labels: &[String], filter_labels: &[String]) -> bool {
+    filter_labels.iter().any(|filter| {
+        let filter = normalize_identifier(filter);
+        item_labels
+            .iter()
+            .any(|label| normalize_identifier(label) == filter)
+    })
 }
 
 fn matches_category(item_category: Option<&str>, filter_category: &str) -> bool {
-    matches_category_filter(item_category, filter_category)
+    normalize_identifier(item_category.unwrap_or(UNCATEGORIZED))
+        == normalize_identifier(filter_category)
 }
 
-fn matches_author(item: &Item, filter_author: &str) -> bool {
-    matches_author_filter(item.author(), filter_author)
-}
-
-// =============================================================================
-// Simple Query Matching (for search command)
-// =============================================================================
-
-/// Check if an item matches the search query (case-insensitive).
+/// Checks if an item's title or ID contains the query (case-insensitive).
 ///
-/// Searches the item's title and ID. When `full_text` is true,
-/// also searches the body content.
-///
-/// This is a simpler interface for the search command. For full filtering
-/// with labels/category/author, use `matches_filter()` instead.
+/// When `full_text` is true, the body is searched too.
 pub fn matches_query(item: &Item, query: &str, full_text: bool) -> bool {
-    let query_lower = query.to_lowercase();
+    let query = query.to_lowercase();
 
-    // Always search title
-    if item.title().to_lowercase().contains(&query_lower) {
-        return true;
-    }
-
-    // Always search ID
-    if item.id().to_lowercase().contains(&query_lower) {
-        return true;
-    }
-
-    // Optionally search body
-    if full_text && item.body.to_lowercase().contains(&query_lower) {
-        return true;
-    }
-
-    false
+    item.title().to_lowercase().contains(&query)
+        || item.id().to_lowercase().contains(&query)
+        || (full_text && item.body.to_lowercase().contains(&query))
 }
 
 #[cfg(test)]
@@ -185,6 +97,7 @@ mod tests {
             status: Status::Open,
             labels: vec![],
             attachments: vec![],
+            extra: String::new(),
         };
         let mut item = Item::new(frontmatter);
         item.body = body.to_string();
@@ -226,5 +139,52 @@ mod tests {
         let item = sample_item("Important Task", "Body text");
         assert!(matches_query(&item, "important", true));
         assert!(matches_query(&item, "260109", true));
+    }
+
+    fn matches(item: &Item, category: Option<&str>, criteria: &FilterCriteria) -> bool {
+        matches_filter(item, criteria, category)
+    }
+
+    #[test]
+    fn test_label_filter() {
+        let mut item = sample_item("Title", "");
+        item.set_labels(vec!["über-label".to_string(), "By Hand".to_string()]);
+        let filter = |labels: &[&str]| FilterCriteria {
+            labels: labels.iter().map(ToString::to_string).collect(),
+            ..FilterCriteria::default()
+        };
+
+        assert!(matches(&item, None, &filter(&["Über Label"])));
+        assert!(matches(&item, None, &filter(&["by hand"])));
+        assert!(matches(&item, None, &filter(&["other", "über-label"])));
+        assert!(!matches(&item, None, &filter(&["label"])));
+    }
+
+    #[test]
+    fn test_category_filter() {
+        let item = sample_item("Title", "");
+        let filter = |category: &str| FilterCriteria {
+            category: Some(category.to_string()),
+            ..FilterCriteria::default()
+        };
+
+        assert!(matches(&item, Some("my-bugs"), &filter("My Bugs")));
+        assert!(!matches(&item, Some("my-bugs"), &filter("uncategorized")));
+        assert!(matches(&item, None, &filter("uncategorized")));
+        assert!(!matches(&item, None, &filter("my-bugs")));
+    }
+
+    #[test]
+    fn test_filter_criteria_are_combined() {
+        let item = sample_item("Title", "Some body");
+        let mut criteria = FilterCriteria {
+            search: "body".to_string(),
+            author: Some("tes".to_string()),
+            ..FilterCriteria::default()
+        };
+        assert!(matches(&item, None, &criteria));
+
+        criteria.author = Some("other".to_string());
+        assert!(!matches(&item, None, &criteria));
     }
 }

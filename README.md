@@ -35,7 +35,7 @@ sudo mv qs-linux-x86_64/bin/qs /usr/local/bin/
 
 ### From Source
 
-Requires Rust 1.75+:
+Requires Rust 1.88+:
 
 ```bash
 cargo install --path .
@@ -125,7 +125,7 @@ Run `qs <command> --help` for detailed options.
 | `c` | Clear active filter |
 | `Esc` | Cancel / close overlay |
 
-**Filter overlay** (`f`): Filter items by search text, labels, or category in real-time.
+**Filter overlay** (`f`): Filter items by search text, labels, or category.
 
 **Action menu** (`Enter`): Quick actions on the selected item — view, edit, close/reopen, delete.
 
@@ -145,7 +145,7 @@ The wizard has two panels: **Meta** (title, category, labels) and **Attachments*
 
 ## Non-Interactive Mode
 
-Every command supports `--no-interactive` for scripting:
+`new`, `list` and `search` support `--no-interactive` for scripting:
 
 ```bash
 # Create without opening editor
@@ -281,7 +281,7 @@ while read -r title; do
 done < tasks.txt
 
 # Export open items
-qs list --no-interactive | tail -n +3 > report.txt
+qs list --no-interactive > report.txt
 ```
 
 ## Mac App

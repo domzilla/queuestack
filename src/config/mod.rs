@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 pub use self::{
-    global::{set_home_override, ConfigValidation, GlobalConfig},
+    global::{home_dir, set_home_override, ConfigValidation, GlobalConfig},
     project::ProjectConfig,
 };
-use crate::{id::DEFAULT_PATTERN, storage::git};
+use crate::storage::git;
 
 /// Merged configuration with project settings overriding global
 #[derive(Debug, Clone)]
@@ -114,35 +114,24 @@ impl Config {
 
     /// Returns the effective user name (project overrides global)
     pub fn user_name(&self) -> Option<String> {
-        // First check project-level user_name
-        if let Some(ref name) = self.project.user_name {
-            return Some(name.clone());
-        }
-
-        // Then check global user_name
-        if let Some(ref name) = self.global.user_name {
-            return Some(name.clone());
-        }
-
-        // Then try git config if enabled
-        if self.use_git_user() {
-            return git::user_name();
-        }
-
-        None
+        self.project
+            .user_name
+            .clone()
+            .or_else(|| self.global.user_name.clone())
+            .or_else(|| self.use_git_user().then(git::user_name).flatten())
     }
 
-    /// Returns the effective user name, prompting if not available.
+    /// Returns the effective user name, prompting for it if that's allowed.
     /// Falls back to: config `user_name` -> git `user.name` -> prompt -> error
-    pub fn user_name_or_prompt(&mut self) -> Result<String> {
-        // Try existing sources first
+    pub fn user_name_or_prompt(&mut self, can_prompt: bool) -> Result<String> {
         if let Some(name) = self.user_name() {
             return Ok(name);
         }
 
-        // Prompt user for name (saves to global config)
-        if let Some(name) = self.global.prompt_and_save_user_name()? {
-            return Ok(name);
+        if can_prompt {
+            if let Some(name) = self.global.prompt_and_save_user_name()? {
+                return Ok(name);
+            }
         }
 
         anyhow::bail!(
@@ -152,12 +141,12 @@ impl Config {
 
     /// Returns the effective editor command (project overrides global)
     pub fn editor(&self) -> Option<String> {
-        self.project
-            .editor
-            .clone()
-            .or_else(|| self.global.editor.clone())
-            .or_else(|| std::env::var("VISUAL").ok())
-            .or_else(|| std::env::var("EDITOR").ok())
+        first_command([
+            self.project.editor.clone(),
+            self.global.editor.clone(),
+            std::env::var("VISUAL").ok(),
+            std::env::var("EDITOR").ok(),
+        ])
     }
 
     // -------------------------------------------------------------------------
@@ -184,11 +173,6 @@ impl Config {
         self.stack_path().join(self.template_dir())
     }
 
-    /// Returns path to a category subdirectory within queuestack
-    pub fn category_path(&self, category: &str) -> PathBuf {
-        self.stack_path().join(category)
-    }
-
     /// Returns path relative to project root
     pub fn relative_path(&self, path: &Path) -> PathBuf {
         path.strip_prefix(&self.project_root)
@@ -196,5 +180,25 @@ impl Config {
     }
 }
 
-/// Default ID pattern constant re-export for convenience
-pub const DEFAULT_ID_PATTERN: &str = DEFAULT_PATTERN;
+/// Returns the first command that is set. Environment variables can be set, but empty.
+fn first_command(commands: [Option<String>; 4]) -> Option<String> {
+    commands
+        .into_iter()
+        .flatten()
+        .find(|command| !command.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_blank_commands_are_skipped() {
+        let command = |command: &str| Some(command.to_string());
+        assert_eq!(
+            first_command([None, command(""), command(" "), command("nvim")]),
+            command("nvim")
+        );
+        assert_eq!(first_command([None, command(""), None, None]), None);
+    }
+}

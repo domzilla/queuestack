@@ -7,10 +7,13 @@
 
 mod common;
 
-use common::{create_test_item, create_test_item_with_attachments, GlobalConfigBuilder, TestEnv};
-use queuestack::commands::{
-    self, AttachAddArgs, AttachRemoveArgs, InteractiveArgs, ListMode, ListOptions, SortBy,
-    StatusFilter, UpdateArgs,
+use common::{
+    create_test_item, create_test_item_with_attachments, qs_cmd, setup_test_env_non_interactive,
+    TestEnv,
+};
+use queuestack::{
+    commands::{self, AttachAddArgs, AttachRemoveArgs},
+    Item,
 };
 
 // =============================================================================
@@ -19,9 +22,7 @@ use queuestack::commands::{
 
 #[test]
 fn test_attach_add_file() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     // Create an item
     let item_path = create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
@@ -36,7 +37,7 @@ fn test_attach_add_file() {
         file: None,
         sources: vec![test_file.to_string_lossy().to_string()],
     };
-    commands::attach_add(&args).expect("attach add should succeed");
+    commands::attach_add(args).expect("attach add should succeed");
 
     // Verify attachment file was copied
     let attachments = env.list_attachment_files(item_id);
@@ -61,9 +62,7 @@ fn test_attach_add_file() {
 
 #[test]
 fn test_attach_add_url() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     let item_path = create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
     let item_id = "260101-AAA";
@@ -73,7 +72,7 @@ fn test_attach_add_url() {
         file: None,
         sources: vec!["https://github.com/user/repo/issues/42".to_string()],
     };
-    commands::attach_add(&args).expect("attach add URL should succeed");
+    commands::attach_add(args).expect("attach add URL should succeed");
 
     // No file should be created for URLs
     let attachments = env.list_attachment_files(item_id);
@@ -92,11 +91,9 @@ fn test_attach_add_url() {
 
 #[test]
 fn test_attach_add_multiple() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
-    create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
+    let item_path = create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
     let item_id = "260101-AAA";
 
     let file1 = env.create_test_file("file1.txt", "content 1");
@@ -111,17 +108,19 @@ fn test_attach_add_multiple() {
             "https://example.com".to_string(),
         ],
     };
-    commands::attach_add(&args).expect("attach add multiple should succeed");
+    commands::attach_add(args).expect("attach add multiple should succeed");
 
     let attachments = env.list_attachment_files(item_id);
     assert_eq!(attachments.len(), 2, "Should have two attachment files");
+    assert_eq!(
+        Item::load(&item_path).unwrap().attachments(),
+        ["1-file1.txt", "2-file2.txt", "https://example.com"]
+    );
 }
 
 #[test]
 fn test_attach_add_counter_increments() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
     let item_id = "260101-AAA";
@@ -133,7 +132,7 @@ fn test_attach_add_counter_increments() {
         file: None,
         sources: vec![file1.to_string_lossy().to_string()],
     };
-    commands::attach_add(&args1).unwrap();
+    commands::attach_add(args1).unwrap();
 
     // Add second file
     let file2 = env.create_test_file("second.txt", "content 2");
@@ -142,7 +141,7 @@ fn test_attach_add_counter_increments() {
         file: None,
         sources: vec![file2.to_string_lossy().to_string()],
     };
-    commands::attach_add(&args2).unwrap();
+    commands::attach_add(args2).unwrap();
 
     let attachments = env.list_attachment_files(item_id);
     assert_eq!(attachments.len(), 2);
@@ -164,9 +163,7 @@ fn test_attach_add_counter_increments() {
 
 #[test]
 fn test_attach_add_nonexistent_file() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
 
@@ -176,7 +173,7 @@ fn test_attach_add_nonexistent_file() {
         sources: vec!["/nonexistent/file.txt".to_string()],
     };
     // Should fail when all files are not found
-    let result = commands::attach_add(&args);
+    let result = commands::attach_add(args);
     assert!(
         result.is_err(),
         "Should fail when no attachments were added"
@@ -188,24 +185,20 @@ fn test_attach_add_nonexistent_file() {
 
 #[test]
 fn test_attach_add_nonexistent_item() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let _env = setup_test_env_non_interactive();
 
     let args = AttachAddArgs {
         id: Some("NONEXISTENT".to_string()),
         file: None,
         sources: vec!["https://example.com".to_string()],
     };
-    let result = commands::attach_add(&args);
+    let result = commands::attach_add(args);
     assert!(result.is_err(), "Should fail for nonexistent item");
 }
 
 #[test]
 fn test_attach_add_to_closed_item_fails() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Test Item", "closed", &[], None);
     // Move to archive
@@ -220,15 +213,13 @@ fn test_attach_add_to_closed_item_fails() {
         file: None,
         sources: vec!["https://example.com".to_string()],
     };
-    let result = commands::attach_add(&args);
+    let result = commands::attach_add(args);
     assert!(result.is_err(), "Should fail for closed item");
 }
 
 #[test]
 fn test_attach_add_empty_sources_fails() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
 
@@ -237,15 +228,13 @@ fn test_attach_add_empty_sources_fails() {
         file: None,
         sources: vec![],
     };
-    let result = commands::attach_add(&args);
+    let result = commands::attach_add(args);
     assert!(result.is_err(), "Should fail with empty sources");
 }
 
 #[test]
 fn test_attach_add_to_item_in_category() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Test Item", "open", &[], Some("bugs"));
 
@@ -255,7 +244,7 @@ fn test_attach_add_to_item_in_category() {
         file: None,
         sources: vec![test_file.to_string_lossy().to_string()],
     };
-    commands::attach_add(&args).expect("attach add in category should succeed");
+    commands::attach_add(args).expect("attach add in category should succeed");
 
     // Verify attachment directory is in category directory
     let category_path = env.stack_path().join("bugs");
@@ -285,75 +274,167 @@ fn test_attach_add_to_item_in_category() {
 // Attach Remove Command Tests
 // =============================================================================
 
-#[test]
-fn test_attach_remove_single() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
-
-    let item_id = "260101-AAA";
-    create_test_item_with_attachments(
-        &env,
-        item_id,
-        "Test Item",
-        "open",
-        &["1-file.txt", "https://example.com"],
-        None,
-    );
-
-    let args = AttachRemoveArgs {
-        id: Some(item_id.to_string()),
-        file: None,
-        indices: vec![1], // Remove the file attachment
-    };
-    commands::attach_remove(&args).expect("attach remove should succeed");
-
-    // Verify file was deleted
-    let attachments = env.list_attachment_files(item_id);
-    assert!(attachments.is_empty(), "File attachment should be deleted");
+/// Runs `qs attachments remove`, without a `trash` command to keep the user's trash clean
+fn remove(env: &TestEnv, indices: &[&str]) {
+    qs_cmd(env)
+        .env("PATH", env.home_dir.path())
+        .args(["attachments", "remove", "--id", "260101-AAA"])
+        .args(indices)
+        .assert()
+        .success();
 }
 
 #[test]
 fn test_attach_remove_multiple() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
-
-    let item_id = "260101-AAA";
-    create_test_item_with_attachments(
+    let env = setup_test_env_non_interactive();
+    let item_path = create_test_item_with_attachments(
         &env,
-        item_id,
+        "260101-AAA",
         "Test Item",
         "open",
-        &["1-a.txt", "2-b.txt", "3-c.txt"],
+        &["1-a.txt", "https://example.com", "2-b.txt", "3-c.txt"],
         None,
     );
 
-    let args = AttachRemoveArgs {
-        id: Some(item_id.to_string()),
-        file: None,
-        indices: vec![1, 3], // Remove first and third
-    };
-    commands::attach_remove(&args).expect("attach remove multiple should succeed");
+    remove(&env, &["1", "4", "2"]);
 
-    let attachments = env.list_attachment_files(item_id);
-    assert_eq!(attachments.len(), 1, "Should have one attachment left");
-    assert!(
-        attachments[0]
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("2-"),
-        "Middle attachment should remain"
+    assert_eq!(Item::load(&item_path).unwrap().attachments(), ["2-b.txt"]);
+    let attachment_dir = TestEnv::attachment_dir_for_item(&item_path);
+    assert_eq!(
+        env.list_attachment_files("260101-AAA"),
+        [attachment_dir.join("2-b.txt")]
+    );
+
+    remove(&env, &["1"]);
+    assert!(!attachment_dir.exists());
+}
+
+/// Files and the list in the item must stay consistent if the item can't be saved
+#[test]
+fn test_attachments_of_unwritable_item_stay_unchanged() {
+    let env = setup_test_env_non_interactive();
+    let attachments = &["1-a.txt"];
+    let item_path =
+        create_test_item_with_attachments(&env, "260101-AAA", "Task", "open", attachments, None);
+    let mut permissions = std::fs::metadata(&item_path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&item_path, permissions).unwrap();
+    env.create_test_file("b.txt", "content");
+
+    for args in [["add", "b.txt"], ["remove", "1"]] {
+        qs_cmd(&env)
+            .env("PATH", env.home_dir.path())
+            .args(["attachments", args[0], "--id", "260101-AAA", args[1]])
+            .assert()
+            .code(1);
+    }
+
+    assert_eq!(
+        env.list_attachment_files("260101-AAA"),
+        [TestEnv::attachment_dir_for_item(&item_path).join("1-a.txt")]
+    );
+}
+
+#[test]
+fn test_attach_remove_keeps_file_listed_twice() {
+    let env = setup_test_env_non_interactive();
+    let attachments = &["1-a.txt", "1-a.txt"];
+    create_test_item_with_attachments(&env, "260101-AAA", "Task", "open", attachments, None);
+
+    remove(&env, &["2"]);
+    assert_eq!(env.list_attachment_files("260101-AAA").len(), 1);
+    remove(&env, &["1"]);
+    assert!(env.list_attachment_files("260101-AAA").is_empty());
+}
+
+/// Attachments written by hand can refer to files outside of the attachment directory
+#[test]
+fn test_attach_remove_keeps_other_files() {
+    let env = setup_test_env_non_interactive();
+    let file = env.create_test_file("original.txt", "content");
+    let path = file.to_str().unwrap();
+    let item_path = create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
+    let mut item = Item::load(&item_path).unwrap();
+    item.add_attachment(path.to_string());
+    item.add_attachment("../../original.txt".to_string());
+    item.save(&item_path).unwrap();
+    std::fs::create_dir(TestEnv::attachment_dir_for_item(&item_path)).unwrap();
+
+    remove(&env, &["1", "2"]);
+
+    assert!(Item::load(&item_path).unwrap().attachments().is_empty());
+    assert!(file.exists());
+}
+
+/// Files that were copied before an error must not end up without a reference in the item
+#[test]
+fn test_attach_add_error_keeps_previous_attachments() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = setup_test_env_non_interactive();
+    let item_path = create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
+    env.create_test_file("readable.txt", "content");
+    let unreadable = env.create_test_file("unreadable.txt", "content");
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = commands::attach_add(AttachAddArgs {
+        id: Some("260101-AAA".to_string()),
+        file: None,
+        sources: vec!["readable.txt".to_string(), "unreadable.txt".to_string()],
+    });
+
+    assert!(result.is_err());
+    assert_eq!(
+        Item::load(&item_path).unwrap().attachments(),
+        ["1-readable.txt"]
+    );
+}
+
+/// The file can be there without being listed in the item, e.g. if that was edited by hand
+#[test]
+fn test_attach_add_does_not_overwrite() {
+    let env = setup_test_env_non_interactive();
+    let item_path = create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
+    let attachment_dir = TestEnv::attachment_dir_for_item(&item_path);
+    std::fs::create_dir(&attachment_dir).unwrap();
+    std::fs::write(attachment_dir.join("1-log.txt"), "old").unwrap();
+    env.create_test_file("log.txt", "new");
+
+    commands::attach_add(AttachAddArgs {
+        id: Some("260101-AAA".to_string()),
+        file: None,
+        sources: vec!["log.txt".to_string()],
+    })
+    .unwrap();
+
+    assert_eq!(Item::load(&item_path).unwrap().attachments(), ["2-log.txt"]);
+    let old = std::fs::read_to_string(attachment_dir.join("1-log.txt")).unwrap();
+    assert_eq!(old, "old");
+}
+
+#[test]
+fn test_attach_add_directory_is_skipped() {
+    let env = setup_test_env_non_interactive();
+    let item_path = create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
+    std::fs::create_dir(env.project_path().join("directory")).unwrap();
+    env.create_test_file("file.txt", "content");
+
+    commands::attach_add(AttachAddArgs {
+        id: Some("260101-AAA".to_string()),
+        file: None,
+        sources: vec!["directory".to_string(), "file.txt".to_string()],
+    })
+    .unwrap();
+
+    assert_eq!(
+        Item::load(&item_path).unwrap().attachments(),
+        ["1-file.txt"]
     );
 }
 
 #[test]
 fn test_attach_remove_url_only_updates_frontmatter() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     let item_id = "260101-AAA";
     let item_path = create_test_item_with_attachments(
@@ -370,7 +451,7 @@ fn test_attach_remove_url_only_updates_frontmatter() {
         file: None,
         indices: vec![1],
     };
-    commands::attach_remove(&args).expect("remove URL should succeed");
+    commands::attach_remove(args).expect("remove URL should succeed");
 
     let content = std::fs::read_to_string(&item_path).unwrap();
     assert!(
@@ -385,9 +466,7 @@ fn test_attach_remove_url_only_updates_frontmatter() {
 
 #[test]
 fn test_attach_remove_invalid_index() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     let item_id = "260101-AAA";
     create_test_item_with_attachments(
@@ -404,15 +483,13 @@ fn test_attach_remove_invalid_index() {
         file: None,
         indices: vec![5], // Only 1 attachment exists
     };
-    let result = commands::attach_remove(&args);
+    let result = commands::attach_remove(args);
     assert!(result.is_err(), "Should fail with invalid index");
 }
 
 #[test]
 fn test_attach_remove_from_empty_item() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
 
@@ -421,129 +498,8 @@ fn test_attach_remove_from_empty_item() {
         file: None,
         indices: vec![1],
     };
-    let result = commands::attach_remove(&args);
+    let result = commands::attach_remove(args);
     assert!(result.is_err(), "Should fail when item has no attachments");
-}
-
-// =============================================================================
-// Attachments List Command Tests (via list --attachments)
-// =============================================================================
-
-fn make_attachments_filter(id: &str) -> ListOptions {
-    ListOptions {
-        mode: ListMode::Attachments,
-        status: StatusFilter::Open,
-        labels: Vec::new(),
-        author: None,
-        category: None,
-        sort: SortBy::Id,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: Some(id.to_string()),
-        file: None,
-    }
-}
-
-#[test]
-fn test_attachments_list_empty() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
-
-    create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
-
-    let filter = make_attachments_filter("260101-AAA");
-    // Should succeed but show "No attachments"
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "attachments list should succeed for empty");
-}
-
-#[test]
-fn test_attachments_list_mixed() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
-
-    let item_id = "260101-AAA";
-    create_test_item_with_attachments(
-        &env,
-        item_id,
-        "Test Item",
-        "open",
-        &["1-file.txt", "https://example.com"],
-        None,
-    );
-
-    let filter = make_attachments_filter(item_id);
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "attachments list should succeed");
-}
-
-#[test]
-fn test_attachments_nonexistent_item() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
-
-    let filter = make_attachments_filter("NONEXISTENT");
-    let result = commands::list(&filter);
-    assert!(result.is_err(), "Should fail for nonexistent item");
-}
-
-// =============================================================================
-// Attachment Movement Tests (update category)
-// =============================================================================
-
-#[test]
-fn test_update_category_moves_attachments() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
-
-    let item_id = "260101-AAA";
-    create_test_item_with_attachments(&env, item_id, "Test Item", "open", &["1-file.txt"], None);
-
-    // Move to category
-    let args = UpdateArgs {
-        id: Some(item_id.to_string()),
-        file: None,
-        title: None,
-        labels: vec![],
-        remove_labels: vec![],
-        category: Some("bugs".to_string()),
-        remove_category: false,
-    };
-    commands::update(args).expect("update category should succeed");
-
-    // Verify attachment directory is in category directory
-    let category_dir = env.stack_path().join("bugs");
-    let attachment_dirs: Vec<_> = std::fs::read_dir(&category_dir)
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_dir()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|name| name.ends_with(".attachments"))
-        })
-        .collect();
-    assert_eq!(
-        attachment_dirs.len(),
-        1,
-        "Attachment dir should be in category"
-    );
-
-    // Verify attachment file is in the attachment directory
-    let attachment_files: Vec<_> = std::fs::read_dir(&attachment_dirs[0])
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
-    assert_eq!(attachment_files.len(), 1, "Attachment file should exist");
 }
 
 // =============================================================================
@@ -553,9 +509,7 @@ fn test_update_category_moves_attachments() {
 /// Markdown files inside .attachments directories must not appear as items.
 #[test]
 fn test_markdown_attachment_not_listed_as_item() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().unwrap();
+    let env = setup_test_env_non_interactive();
 
     // Create an item
     let _item_path = create_test_item(&env, "260101-AAA", "Test Item", "open", &[], None);
@@ -569,7 +523,7 @@ fn test_markdown_attachment_not_listed_as_item() {
         file: None,
         sources: vec![test_md.to_string_lossy().to_string()],
     };
-    commands::attach_add(&args).expect("attach add should succeed");
+    commands::attach_add(args).expect("attach add should succeed");
 
     // Verify attachment was created
     let attachments = env.list_attachment_files("260101-AAA");

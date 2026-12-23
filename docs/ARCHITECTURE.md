@@ -5,7 +5,7 @@ This document describes the internal architecture of queuestack, a minimal task 
 ## Design Principles
 
 1. **Plain text first** — Items are Markdown files that can be read, edited, and searched with standard Unix tools
-2. **Scriptable** — Every command works non-interactively via `--no-interactive` flag; items can be identified by `--id` or `--file` for shell completion and piping
+2. **Scriptable** — `new`, `list` and `search` work non-interactively via `--no-interactive` flag, the other commands never ask; items can be identified by `--id` or `--file` for shell completion and piping
 3. **Git-aware** — File operations use `git mv` when available to preserve history
 4. **Layered configuration** — Project settings override global defaults
 5. **Minimal dependencies** — Only what's necessary for the task
@@ -60,8 +60,9 @@ This document describes the internal architecture of queuestack, a minimal task 
 │  ┌──────────────────┐  ┌──────────────────────────────────────┐ │
 │  │     Screens      │  │              Widgets                 │ │
 │  │ • select         │  │ • TextInput    • SelectList          │ │
-│  │ • prompt         │  │ • MultiSelect  • ActionMenu          │ │
-│  │ • wizard         │  │ • FilterOverlay                      │ │
+│  │ • item_actions   │  │ • MultiSelect  • ActionMenu          │ │
+│  │ • confirm        │  │ • FilterOverlay                      │ │
+│  │ • wizard         │  │                                      │ │
 │  └──────────────────┘  └──────────────────────────────────────┘ │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -119,6 +120,7 @@ pub struct Frontmatter {
     pub status: Status,
     pub labels: Vec<String>,
     pub attachments: Vec<String>,
+    pub extra: String, // Unknown fields as text, kept when the item is saved
 }
 
 pub struct Item {
@@ -147,7 +149,7 @@ title: Fix Login Bug
 Body content here.
 ```
 
-Uses `serde_yml` for YAML (de)serialization.
+Uses `yaml_serde` for YAML (de)serialization.
 
 #### `search.rs` — Search and Filter (Single Source of Truth)
 
@@ -170,14 +172,7 @@ pub struct FilterCriteria {
 pub fn matches_filter(item: &Item, criteria: &FilterCriteria, item_category: Option<&str>) -> bool
 ```
 
-**Reusable predicates** (for TUI which uses flattened `ItemInfo`):
-
-```rust
-pub fn matches_search_text(title: &str, id: &str, body: &str, query: &str) -> bool
-pub fn matches_any_label(item_labels: &[String], filter_labels: &[String]) -> bool
-pub fn matches_category_filter(item_category: Option<&str>, filter_category: &str) -> bool
-pub fn matches_author_filter(item_author: &str, filter_author: &str) -> bool
-```
+Labels and categories are normalized on both sides before they're compared.
 
 **Simple query matching** (for search command):
 
@@ -244,22 +239,22 @@ pub fn walk_all(config: &Config) -> impl Iterator<Item = PathBuf>
 
 // Category derivation
 pub fn derive_category(config: &Config, path: &Path) -> Option<String>
+pub fn item_category(config: &Config, item: &Item) -> Option<String>
 
-// CRUD operations
-pub fn find_by_id(config: &Config, partial_id: &str) -> Result<PathBuf>
+// CRUD operations, returning the new path and warnings
 pub fn create_item(config: &Config, item: &Item, category: Option<&str>) -> Result<PathBuf>
-pub fn archive_item(config: &Config, path: &Path) -> Result<(PathBuf, Vec<String>)>
-pub fn unarchive_item(config: &Config, path: &Path) -> Result<(PathBuf, Vec<String>)>
-pub fn rename_item(path: &Path, new_filename: &str) -> Result<PathBuf>
-pub fn move_to_category(config: &Config, path: &Path, category: Option<&str>) -> Result<...>
+pub fn update_item(config: &Config, path: &Path, item: &Item, category: Option<&str>) -> Result<...>
+pub fn archive_item(config: &Config, path: &Path, item: &Item) -> Result<...>
+pub fn unarchive_item(config: &Config, path: &Path, item: &Item) -> Result<...>
 
 // Template operations
-pub fn create_template(config: &Config, item: &Item, category: Option<&str>) -> Result<PathBuf>
-pub fn find_template(config: &Config, reference: &str) -> Result<PathBuf>
+pub fn find_template(config: &Config, reference: &str) -> Result<Item>
 
-// Internal helper (shared by archive/unarchive/move_to_category)
-fn move_item_to_dir(config: &Config, path: &Path, dest_dir: &Path) -> Result<(PathBuf, Vec<String>)>
+// Internal helper (shared by update/archive/unarchive)
+fn move_and_save(config: &Config, item: &Item, from: &Path, to: &Path) -> Result<Vec<String>>
 ```
+
+The private `Location` enum (`Stack`, `Archive`, `Templates`) knows the directories items live in. Changing the category keeps an item in its location. Moving an item takes its attachments along and never replaces an existing file.
 
 Uses `walkdir` crate for recursive directory traversal with depth limits.
 
@@ -298,12 +293,6 @@ Attachments are stored in a sibling directory named `{item-stem}.attachments/`.
 Attachment files use the naming convention: `{counter}-{name}.{ext}` (e.g., `1-screenshot.png`).
 
 ```rust
-pub struct AttachmentFileName {
-    pub counter: u32,
-    pub name: String,
-    pub extension: Option<String>,
-}
-
 /// Returns the attachment directory path for an item file.
 pub fn attachment_dir_for_item(item_path: &Path) -> PathBuf
 ```
@@ -312,7 +301,8 @@ Key functions:
 - `attachment_dir_for_item()` — Get the `.attachments/` sibling directory path
 - `process_attachment()` — Handle URL or file (creates attachment dir if needed)
 - `copy_attachment()` — Copy file to attachment directory with standardized name
-- `find_attachment_files()` — Find all attachments in an item's `.attachments/` directory
+- `attachment_source()` — Full path or URL of an attachment, to add it to another item
+- `delete_attachment()` — Delete the file of a removed attachment
 - `move_attachments()` — Move attachment directory with item
 
 #### `git.rs` — Git Integration
@@ -320,7 +310,6 @@ Key functions:
 Git-aware file operations that fall back to standard filesystem calls:
 
 ```rust
-pub fn is_git_repo() -> bool
 pub fn move_file(from: &Path, to: &Path) -> Result<()>  // Uses git mv if available
 pub fn remove_file(path: &Path) -> Result<()>           // Uses git rm if available
 pub fn user_name() -> Option<String>                    // git config user.name
@@ -362,13 +351,13 @@ tui/
 ├── screens/
 │   ├── select.rs       # Item selection screen
 │   ├── item_actions.rs # Interactive list with filter overlay & action menu
-│   ├── prompt.rs       # Text input prompt
 │   ├── confirm.rs      # Yes/no confirmation dialog
 │   └── wizard.rs       # Two-panel new item wizard
 └── widgets/
     ├── text_input.rs    # Single-line text input
     ├── select_list.rs   # Single-select list
     ├── multi_select.rs  # Multi-select list
+    ├── popup.rs         # Frame of the overlays
     ├── action_menu.rs   # Action menu overlay
     └── filter_overlay.rs # Filter input overlay
 ```
@@ -377,13 +366,13 @@ tui/
 
 Full-featured interactive list for `qs list` with:
 
-- **Filter overlay** (`f` key) — Real-time filtering by search text, labels, category
+- **Filter overlay** (`f` key) — Filter by search text, labels, category
 - **Action menu** (`Enter` key) — Quick actions: view, edit, close/reopen, delete
-- Uses shared filter predicates from `item/search.rs` for consistency with CLI
+- Uses `matches_filter()` from `item/search.rs` like the CLI
 
 #### New Item Wizard (`wizard.rs`)
 
-Two-panel wizard for creating new items:
+Two-panel wizard for creating new items and editing existing ones:
 
 - **Meta panel** — Title input, category selection, labels multi-select
 - **Attachments panel** — File/URL attachment input
@@ -396,7 +385,7 @@ Key features:
 
 #### TuiApp Trait
 
-All screens implement this trait:
+All screens implement this trait. `run()` handles `Ctrl+C`, which cancels any screen:
 
 ```rust
 pub trait TuiApp {
@@ -417,9 +406,7 @@ pub struct TerminalGuard { ... }
 
 impl TerminalGuard {
     pub fn new() -> Result<Self> {
-        enable_raw_mode()?;
-        execute!(stdout(), EnterAlternateScreen)?;
-        // ...
+        // Enter raw mode and alternate screen, restore the terminal if that fails
     }
 }
 
@@ -436,8 +423,8 @@ Shared UI utilities:
 
 - **InteractiveArgs** — Resolves `--interactive` / `--no-interactive` flags with `is_enabled(config)` method
 - **Selection dialogs** — `select_from_list()`, `select_item()` (formats items with columns for TUI)
-- **Aggregation** — `count_by()`, `count_by_many()` for labels/categories
-- **Output formatting** — `print_success()`, `print_warnings()`, `truncate()`
+- **Item table** — `item_header()`, `item_row()` for all lists of items
+- **Output formatting** — `print_lines()`, `print_paths()`, `print_success()`, `print_warnings()`, `truncate()`
 
 ### Commands Module (`src/commands/`)
 
@@ -445,19 +432,14 @@ Each command is a separate file with an `execute()` function:
 
 ```rust
 // src/commands/list.rs
-pub fn execute(filter: ListOptions, interactive: InteractiveArgs) -> Result<()> {
-    let config = Config::load()?;
-    let items = load_and_filter(&config, &filter);
+fn execute_items(options: &ListOptions, config: &Config) -> Result<()> {
+    let mut items = collect_items(config, options.status, &options.criteria());
+    sort_items(&mut items, options.sort);
 
-    if !interactive.should_run(&config) {
-        // Non-interactive: print file paths
-        for item in &items {
-            println!("{}", item.path.display());
-        }
-    } else {
-        // Interactive: TUI selection
+    if !options.interactive.should_run(config) {
+        return ui::print_paths(&items, config);
     }
-    Ok(())
+    // Interactive: TUI selection
 }
 ```
 
@@ -468,6 +450,7 @@ pub fn execute(filter: ListOptions, interactive: InteractiveArgs) -> Result<()> 
 | `init` | `init.rs` | Creates `.queuestack` and queuestack directory |
 | `new` | `new.rs` | Creates item/template, `--as-template`, `--from-template`, wizard |
 | `list` | `list.rs` | Lists items/templates (`--templates`), labels, categories, attachments, meta |
+| — | `edit.rs` | Edits an item in the wizard, started from the action menu of `list` |
 | `search` | `search.rs` | Query matching with full-text option |
 | `update` | `update.rs` | Updates metadata, renames file |
 | `close` | `close.rs` | Archives item (and `reopen`) |
@@ -538,9 +521,9 @@ User: qs list
 3. Item::load() parses each file
 4. Filter and sort items
 5. InteractiveArgs::should_run() checks flags + TTY
-6. tui::run(SelectScreen) launches TUI
-7. User navigates with arrow keys, selects with Enter
-8. editor::open() opens selected item
+6. tui::run(ItemActionScreen) launches TUI
+7. User navigates with arrow keys, opens the action menu with Enter
+8. The selected action runs: view, edit, close/reopen or delete
 ```
 
 ### Archiving an Item
@@ -548,15 +531,15 @@ User: qs list
 ```
 User: qs close --id 260109
 
-1. storage::find_by_id() locates item (partial match)
+1. ItemRef::resolve() locates item (partial match)
 2. Item::load() parses file
 3. item.set_status(Status::Closed)
 4. storage::archive_item():
-   a. derive_category() extracts category from path
-   b. move_attachments() relocates attachment files
+   a. locate() extracts category from path
+   b. item.save() updates frontmatter
    c. git::move_file() moves item to .archive/{category}/
-5. item.save() updates frontmatter
-6. Print success message
+   d. move_attachments() relocates attachment files
+5. Print success message
 ```
 
 ### Reopening an Item
@@ -564,15 +547,15 @@ User: qs close --id 260109
 ```
 User: qs reopen --id 260109
 
-1. storage::find_by_id() locates item in archive
+1. ItemRef::resolve() locates item in archive
 2. Item::load() parses file
 3. item.set_status(Status::Open)
 4. storage::unarchive_item():
-   a. derive_category() extracts category from archive path
-   b. move_attachments() relocates attachment files
+   a. locate() extracts category from archive path
+   b. item.save() updates frontmatter
    c. git::move_file() moves item back to {category}/
-5. item.save() updates frontmatter
-6. Print success message
+   d. move_attachments() relocates attachment files
+5. Print success message
 ```
 
 ### Creating from Template
@@ -581,22 +564,21 @@ User: qs reopen --id 260109
 User: qs new "Login Bug" --from-template "Bug Report"
 
 1. main.rs parses CLI args via clap
-2. commands::new::execute_from_template() called
-3. storage::find_template() locates template by:
+2. commands::new::execute() called
+3. storage::find_template() loads template by:
    a. ID match (partial, case-insensitive)
    b. Title match (case-insensitive substring)
    c. Slug match (from filename)
-4. Item::load() parses template
-5. Inherit metadata:
+4. Inherit metadata:
    a. Labels merged (template + CLI, no duplicates)
    b. Category inherited if not specified on CLI
-6. id::generate() creates unique ID for new item
-7. storage::create_item() writes new item
-8. copy_template_attachments():
+5. id::generate() creates unique ID for new item
+6. storage::create_item() writes new item
+7. copy_template_attachments():
    a. File attachments: copied to new item's directory
    b. URL attachments: added directly to frontmatter
-9. editor::open() launches editor (if interactive)
-10. Print success message with path
+8. editor::open() launches editor (if interactive)
+9. Print success message with path
 ```
 
 ## File System Layout
@@ -634,22 +616,19 @@ Tests are in `tests/` using a shared test harness:
 ```rust
 // tests/common/mod.rs
 pub struct TestEnv {
-    temp_dir: TempDir,
-    home_dir: PathBuf,
-    project_dir: PathBuf,
-}
-
-impl TestEnv {
-    pub fn run_qs(&self, args: &[&str]) -> Output { ... }
-    pub fn stack_path(&self) -> PathBuf { ... }
+    pub home_dir: TempDir,
+    pub project_dir: TempDir,
     // ...
 }
+
+pub fn qs_cmd(env: &TestEnv) -> Command { ... }         // Runs the binary
+pub fn qs_stdout(env: &TestEnv, args: &[&str]) -> String { ... }
 ```
 
 Test categories:
 - **Unit tests** — In-module `#[cfg(test)]` blocks
 - **Integration tests** — Full CLI invocations in `tests/*.rs`
-- **Edge cases** — Unicode, special characters, concurrent access
+- **Edge cases** — Unicode, special characters, partial IDs
 
 ## Error Handling
 
@@ -673,9 +652,8 @@ Colored output via `owo-colors`:
 ## Performance Considerations
 
 1. **Lazy iteration** — `walk_items()` returns iterator, not collected Vec
-2. **Partial ID matching** — Stops early on exact match
-3. **Minimal parsing** — Only parse frontmatter when needed
-4. **No indexing** — Items are scanned on demand (designed for small-to-medium projects)
+2. **Minimal parsing** — ID lookup only reads files whose name contains the ID, unless there are none
+3. **No indexing** — Items are scanned on demand (designed for small-to-medium projects)
 
 ## Extension Points
 
@@ -691,7 +669,7 @@ Colored output via `owo-colors`:
 
 1. Add field to `GlobalConfig` and `ProjectConfig`
 2. Add resolution method to `Config`
-3. Update `save_with_comments()` in both config files
+3. Update `REQUIRED_FIELDS` or `OPTIONAL_FIELDS` and `save()` in `global.rs`, and `save_with_comments()` in `project.rs`
 4. Update test harness builders
 5. Document in README
 

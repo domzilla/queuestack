@@ -1,25 +1,39 @@
-//! New item wizard screen.
+//! # Wizard
 //!
-//! Two-panel wizard for creating new items with Tab navigation.
+//! Two-panel wizard for creating and editing items with Tab navigation.
+//!
+//! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
+//! Licensed under the MIT License.
 
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
     Frame,
 };
 
-use crate::tui::{
-    event::TuiEvent,
-    widgets::{MultiSelect, SelectList, TextInput},
-    AppResult, TuiApp,
+use crate::{
+    item::normalize_identifier,
+    storage::Vocabulary,
+    tui::{
+        event::TuiEvent,
+        is_ctrl,
+        widgets::{border_style, MultiSelect, SelectList, TextInput},
+        AppResult, TuiApp,
+    },
 };
+
+/// First row in the list of categories
+const NO_CATEGORY: &str = "(none)";
+
+/// Last row in the lists of categories and labels
+const CREATE_NEW: &str = "Create new...";
 
 /// Wizard panels for breadcrumb display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WizardPanel {
+enum WizardPanel {
     Meta,
     Attachments,
 }
@@ -35,7 +49,7 @@ impl WizardPanel {
 
 /// Currently focused widget for Tab navigation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FocusedWidget {
+enum FocusedWidget {
     Title,
     Category,
     Labels,
@@ -84,6 +98,7 @@ pub struct WizardOutput {
 }
 
 /// New item wizard application.
+#[derive(Debug)]
 pub struct NewItemWizard {
     focused: FocusedWidget,
     title_input: TextInput,
@@ -92,47 +107,46 @@ pub struct NewItemWizard {
     category: Option<String>,
     existing_categories: Vec<String>,
     category_list: SelectList,
-    category_input: TextInput,
-    category_input_mode: bool,
+    /// Input for the name of a new category while it's shown
+    category_input: Option<TextInput>,
     labels_list: MultiSelect,
-    label_input: TextInput,
-    label_input_mode: bool,
-    /// Whether this wizard is editing an existing item (changes header).
-    is_editing: bool,
-    /// The ID of the item being edited (shown in header when editing).
-    item_id: Option<String>,
+    /// Input for a new label while it's shown
+    label_input: Option<TextInput>,
+    /// The ID of the item if an existing one is edited
+    editing_id: Option<String>,
 }
 
 impl NewItemWizard {
     /// Create a new wizard with existing categories and labels.
-    pub fn new(existing_categories: Vec<String>, existing_labels: Vec<String>) -> Self {
-        // Build category list: (none), existing categories, Create new...
-        let mut category_items = vec!["(none)".to_string()];
-        category_items.extend(existing_categories.iter().cloned());
-        category_items.push("Create new...".to_string());
+    pub fn new(vocabulary: Vocabulary) -> Self {
+        let Vocabulary {
+            mut labels,
+            categories,
+        } = vocabulary;
+        labels.push(CREATE_NEW.to_string());
 
-        // Build labels list: existing labels, Create new... (at end, as action item)
-        let mut label_items = existing_labels;
-        label_items.push("Create new...".to_string());
+        let category_rows = std::iter::once(NO_CATEGORY)
+            .chain(categories.iter().map(String::as_str))
+            .chain([CREATE_NEW])
+            .collect();
 
         Self {
             focused: FocusedWidget::Title,
             title_input: TextInput::new("Title"),
             attachments: Vec::new(),
-            attachment_input: TextInput::new("Add attachments (Space or Newline separated)"),
+            attachment_input: Self::new_attachment_input(),
             category: None,
-            existing_categories,
-            category_list: SelectList::new(category_items).with_title("Category"),
-            category_input: TextInput::new("New category name"),
-            category_input_mode: false,
-            labels_list: MultiSelect::new(label_items)
-                .with_title("Labels")
-                .with_action_item_last(),
-            label_input: TextInput::new("New label"),
-            label_input_mode: false,
-            is_editing: false,
-            item_id: None,
+            category_list: SelectList::new(category_rows),
+            existing_categories: categories,
+            category_input: None,
+            labels_list: MultiSelect::new(labels).with_action_item_last(),
+            label_input: None,
+            editing_id: None,
         }
+    }
+
+    fn new_attachment_input() -> TextInput {
+        TextInput::new("Add attachments (Space or Newline separated)")
     }
 
     /// Pre-populate the title field.
@@ -151,51 +165,27 @@ impl NewItemWizard {
 
     /// Pre-populate the category and select it in the list.
     #[must_use]
-    #[allow(clippy::needless_pass_by_value, clippy::assigning_clones)]
     pub fn with_category(mut self, category: Option<String>) -> Self {
-        self.category = category.clone();
-        // Select the matching item in the category list
-        // Index 0 = "(none)", 1..n = existing categories, last = "Create new..."
-        let select_idx = match &category {
-            None => 0, // "(none)"
-            Some(cat) => {
-                // Find the category in existing_categories
-                self.existing_categories
-                    .iter()
-                    .position(|c| c == cat)
-                    .map_or(0, |pos| pos + 1) // +1 because "(none)" is at index 0
-            }
-        };
-        // Rebuild category list with selection
-        let mut category_items = vec!["(none)".to_string()];
-        category_items.extend(self.existing_categories.iter().cloned());
-        category_items.push("Create new...".to_string());
-        self.category_list = SelectList::new(category_items).with_title("Category");
-        // Select the appropriate index
-        for _ in 0..select_idx {
-            self.category_list.select_next();
-        }
+        let position = self
+            .existing_categories
+            .iter()
+            .position(|existing| Some(existing) == category.as_ref());
+        self.category_list.select(position.map_or(0, |i| i + 1));
+        self.category = category;
         self
     }
 
-    /// Pre-select labels.
+    /// Pre-select labels, including those no item uses yet.
     #[must_use]
     pub fn with_labels(mut self, labels: &[String]) -> Self {
-        self.labels_list = self.labels_list.with_selected(labels);
+        self.labels_list = self.labels_list.with_checked(labels);
         self
     }
 
-    /// Mark this wizard as editing mode (changes header text).
+    /// Edit the item with the given ID instead of creating a new one.
     #[must_use]
-    pub const fn for_editing(mut self) -> Self {
-        self.is_editing = true;
-        self
-    }
-
-    /// Set the item ID to display in the header when editing.
-    #[must_use]
-    pub fn with_item_id(mut self, id: impl Into<String>) -> Self {
-        self.item_id = Some(id.into());
+    pub fn for_editing(mut self, id: &str) -> Self {
+        self.editing_id = Some(id.to_string());
         self
     }
 
@@ -206,297 +196,113 @@ impl NewItemWizard {
 
     /// Check if we're in any input mode (category or label creation).
     const fn is_input_mode(&self) -> bool {
-        self.category_input_mode || self.label_input_mode
+        self.category_input.is_some() || self.label_input.is_some()
     }
 
     fn complete(&self, skip_editor: bool) -> WizardOutput {
-        // Collect selected labels (action item is automatically excluded by MultiSelect)
-        let labels: Vec<String> = self
-            .labels_list
-            .selected_items()
-            .into_iter()
-            .map(String::from)
-            .collect();
+        // Including the ones that were typed, but not confirmed
+        let mut attachments = self.attachments.clone();
+        attachments.extend(parse_shell_escaped_paths(self.attachment_input.content()));
 
         WizardOutput {
             title: self.title_input.content().trim().to_string(),
-            attachments: self.attachments.clone(),
+            attachments,
             category: self.category.clone(),
-            labels,
+            labels: self
+                .labels_list
+                .checked_items()
+                .into_iter()
+                .map(String::from)
+                .collect(),
             skip_editor,
         }
     }
 
-    fn handle_title_key(
-        &mut self,
-        key: crossterm::event::KeyEvent,
-    ) -> Option<AppResult<WizardOutput>> {
+    /// Handle keys that work the same in all widgets, except in input mode.
+    fn handle_key(&mut self, key: KeyEvent) -> Option<AppResult<WizardOutput>> {
         match key.code {
-            KeyCode::Tab => {
-                self.focused = self.focused.next();
-                None
+            KeyCode::Tab => self.focused = self.focused.next(),
+            KeyCode::BackTab => self.focused = self.focused.prev(),
+            KeyCode::Esc => return Some(AppResult::Cancelled),
+            _ if is_ctrl(key, 's') => {
+                let skip_editor = key.modifiers.contains(KeyModifiers::ALT);
+                return self
+                    .can_save()
+                    .then(|| AppResult::Done(self.complete(skip_editor)));
             }
-            KeyCode::BackTab => {
-                self.focused = self.focused.prev();
-                None
-            }
-            KeyCode::Char('s')
-                if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && key.modifiers.contains(KeyModifiers::ALT) =>
-            {
-                // Ctrl+Alt+S: save without opening editor
-                if self.can_save() {
-                    Some(AppResult::Done(self.complete(true)))
-                } else {
-                    None
-                }
-            }
-            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                // Ctrl+S: save and open editor
-                if self.can_save() {
-                    Some(AppResult::Done(self.complete(false)))
-                } else {
-                    None
-                }
-            }
-            KeyCode::Esc => Some(AppResult::Cancelled),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                Some(AppResult::Cancelled)
-            }
-            _ => {
-                self.title_input.handle_key(key);
-                None
-            }
+            _ => match self.focused {
+                FocusedWidget::Title => self.title_input.handle_key(key),
+                FocusedWidget::Attachments => self.handle_attachments_key(key),
+                FocusedWidget::Category => self.handle_category_key(key),
+                FocusedWidget::Labels => self.handle_labels_key(key),
+            },
         }
+        None
     }
 
-    fn handle_attachments_key(
-        &mut self,
-        key: crossterm::event::KeyEvent,
-    ) -> Option<AppResult<WizardOutput>> {
+    fn handle_attachments_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Tab => {
-                self.focused = self.focused.next();
-                None
-            }
-            KeyCode::BackTab => {
-                self.focused = self.focused.prev();
-                None
-            }
-            KeyCode::Char('s')
-                if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && key.modifiers.contains(KeyModifiers::ALT) =>
-            {
-                // Ctrl+Alt+S: save without opening editor
-                if self.can_save() {
-                    Some(AppResult::Done(self.complete(true)))
-                } else {
-                    None
-                }
-            }
-            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                // Ctrl+S: save and open editor
-                if self.can_save() {
-                    Some(AppResult::Done(self.complete(false)))
-                } else {
-                    None
-                }
-            }
-            KeyCode::Esc => Some(AppResult::Cancelled),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                Some(AppResult::Cancelled)
-            }
             KeyCode::Enter => {
-                let content = self.attachment_input.content().trim().to_string();
-                if !content.is_empty() {
-                    let paths = parse_shell_escaped_paths(&content);
-                    self.attachments.extend(paths);
-                    self.attachment_input =
-                        TextInput::new("Add attachments (Space or Newline separated)");
-                }
-                None
+                self.attachments
+                    .extend(parse_shell_escaped_paths(self.attachment_input.content()));
+                self.attachment_input = Self::new_attachment_input();
             }
             KeyCode::Backspace if self.attachment_input.is_empty() => {
                 self.attachments.pop();
-                None
             }
-            _ => {
-                self.attachment_input.handle_key(key);
-                None
-            }
+            _ => self.attachment_input.handle_key(key),
         }
     }
 
-    fn handle_category_key(
-        &mut self,
-        key: crossterm::event::KeyEvent,
-    ) -> Option<AppResult<WizardOutput>> {
-        if self.category_input_mode {
-            match key.code {
-                KeyCode::Enter => {
-                    let content = self.category_input.content().trim().to_string();
-                    if !content.is_empty() {
-                        self.category = Some(content);
-                    }
-                    self.category_input_mode = false;
-                    self.category_input = TextInput::new("New category name");
-                    None
-                }
-                KeyCode::Esc => {
-                    self.category_input_mode = false;
-                    self.category_input = TextInput::new("New category name");
-                    None
-                }
-                _ => {
-                    self.category_input.handle_key(key);
-                    None
-                }
-            }
-        } else {
-            match key.code {
-                KeyCode::Tab => {
-                    self.focused = self.focused.next();
-                    None
-                }
-                KeyCode::BackTab => {
-                    self.focused = self.focused.prev();
-                    None
-                }
-                KeyCode::Char('s')
-                    if key.modifiers.contains(KeyModifiers::CONTROL)
-                        && key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    // Ctrl+Alt+S: save without opening editor
-                    if self.can_save() {
-                        Some(AppResult::Done(self.complete(true)))
-                    } else {
-                        None
-                    }
-                }
-                KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    // Ctrl+S: save and open editor
-                    if self.can_save() {
-                        Some(AppResult::Done(self.complete(false)))
-                    } else {
-                        None
-                    }
-                }
-                KeyCode::Esc => Some(AppResult::Cancelled),
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    Some(AppResult::Cancelled)
-                }
-                KeyCode::Enter => {
-                    if let Some(idx) = self.category_list.selected_index() {
-                        if self.is_create_new_category(idx) {
-                            // Create new...
-                            self.category_input_mode = true;
-                        } else {
-                            // (none) or existing category - just select it
-                            self.category = self.get_category_at_index(idx);
-                        }
-                    }
-                    None
-                }
-                _ => {
-                    self.category_list.handle_key(key);
-                    None
-                }
-            }
+    fn handle_category_key(&mut self, key: KeyEvent) {
+        if key.code != KeyCode::Enter {
+            self.category_list.handle_key(key);
+            return;
+        }
+
+        match self.category_list.selected_index() {
+            None | Some(0) => self.category = None,
+            Some(row) => match self.existing_categories.get(row - 1) {
+                Some(category) => self.category = Some(category.clone()),
+                None => self.category_input = Some(TextInput::new("New category name")),
+            },
         }
     }
 
-    fn get_category_at_index(&self, idx: usize) -> Option<String> {
-        // Index 0 = "(none)", 1..n-1 = actual categories, last = "+ Create new..."
-        if idx == 0 {
-            None // "(none)"
+    fn handle_labels_key(&mut self, key: KeyEvent) {
+        if key.code != KeyCode::Enter {
+            self.labels_list.handle_key(key);
+        } else if self.labels_list.is_on_action_item() {
+            self.label_input = Some(TextInput::new("New label"));
         } else {
-            self.existing_categories.get(idx - 1).cloned()
+            self.labels_list.toggle_current();
         }
     }
 
-    fn is_create_new_category(&self, idx: usize) -> bool {
-        // Last index is "+ Create new..."
-        idx == self.existing_categories.len() + 1
-    }
+    /// Handle keys while the name of a new category or label is entered.
+    fn handle_input_mode_key(&mut self, key: KeyEvent) {
+        let Some(input) = self.category_input.as_mut().or(self.label_input.as_mut()) else {
+            return;
+        };
 
-    fn is_add_new_label(&self) -> bool {
-        // Last index is "+ Add new..." (action item)
-        self.labels_list.selected_index() == Some(self.labels_list.len() - 1)
-    }
-
-    fn handle_labels_key(
-        &mut self,
-        key: crossterm::event::KeyEvent,
-    ) -> Option<AppResult<WizardOutput>> {
-        if self.label_input_mode {
-            match key.code {
-                KeyCode::Enter => {
-                    let content = self.label_input.content().trim().to_string();
-                    if !content.is_empty() {
-                        // add_item adds as pre-selected and handles duplicates
-                        self.labels_list.add_item(&content);
+        match key.code {
+            KeyCode::Enter => {
+                let name = normalize_identifier(input.content().trim());
+                if !name.is_empty() {
+                    if self.category_input.is_some() {
+                        self.category = Some(name);
+                    } else {
+                        self.labels_list.add_item(&name);
                     }
-                    self.label_input_mode = false;
-                    self.label_input = TextInput::new("New label");
-                    None
                 }
-                KeyCode::Esc => {
-                    self.label_input_mode = false;
-                    self.label_input = TextInput::new("New label");
-                    None
-                }
-                _ => {
-                    self.label_input.handle_key(key);
-                    None
-                }
+                self.category_input = None;
+                self.label_input = None;
             }
-        } else {
-            match key.code {
-                KeyCode::Tab => {
-                    self.focused = self.focused.next();
-                    None
-                }
-                KeyCode::BackTab => {
-                    self.focused = self.focused.prev();
-                    None
-                }
-                KeyCode::Char('s')
-                    if key.modifiers.contains(KeyModifiers::CONTROL)
-                        && key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    // Ctrl+Alt+S: save without opening editor
-                    if self.can_save() {
-                        Some(AppResult::Done(self.complete(true)))
-                    } else {
-                        None
-                    }
-                }
-                KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    // Ctrl+S: save and open editor
-                    if self.can_save() {
-                        Some(AppResult::Done(self.complete(false)))
-                    } else {
-                        None
-                    }
-                }
-                KeyCode::Esc => Some(AppResult::Cancelled),
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    Some(AppResult::Cancelled)
-                }
-                KeyCode::Enter => {
-                    // Enter on "+ Add new..." opens input mode, otherwise toggles selection
-                    if self.is_add_new_label() {
-                        self.label_input_mode = true;
-                    } else {
-                        self.labels_list.toggle_current();
-                    }
-                    None
-                }
-                _ => {
-                    self.labels_list.handle_key(key);
-                    None
-                }
+            KeyCode::Esc => {
+                self.category_input = None;
+                self.label_input = None;
             }
+            _ => input.handle_key(key),
         }
     }
 }
@@ -507,32 +313,25 @@ impl TuiApp for NewItemWizard {
     fn handle_event(&mut self, event: &TuiEvent) -> Option<AppResult<Self::Output>> {
         match event {
             TuiEvent::Paste(content) => {
-                // Handle paste based on current focus/context
                 match self.focused {
-                    FocusedWidget::Title => {
-                        self.title_input.insert_text(content);
-                    }
+                    FocusedWidget::Title => self.title_input.insert_text(content),
                     FocusedWidget::Attachments => {
-                        // Parse as file paths
-                        let paths = parse_shell_escaped_paths(content);
-                        self.attachments.extend(paths);
+                        self.attachments.extend(parse_shell_escaped_paths(content));
                     }
-                    FocusedWidget::Category if self.category_input_mode => {
-                        self.category_input.insert_text(content);
+                    FocusedWidget::Category | FocusedWidget::Labels => {
+                        let inputs = [&mut self.category_input, &mut self.label_input];
+                        for input in inputs.into_iter().flatten() {
+                            input.insert_text(content);
+                        }
                     }
-                    FocusedWidget::Labels if self.label_input_mode => {
-                        self.label_input.insert_text(content);
-                    }
-                    _ => {}
                 }
                 None
             }
-            TuiEvent::Key(key) => match self.focused {
-                FocusedWidget::Title => self.handle_title_key(*key),
-                FocusedWidget::Attachments => self.handle_attachments_key(*key),
-                FocusedWidget::Category => self.handle_category_key(*key),
-                FocusedWidget::Labels => self.handle_labels_key(*key),
-            },
+            TuiEvent::Key(key) if self.is_input_mode() => {
+                self.handle_input_mode_key(*key);
+                None
+            }
+            TuiEvent::Key(key) => self.handle_key(*key),
             _ => None,
         }
     }
@@ -540,7 +339,6 @@ impl TuiApp for NewItemWizard {
     fn render(&mut self, frame: &mut Frame) {
         let area = frame.area();
 
-        // Main layout: Header, Content, Help
         let chunks = Layout::vertical([
             Constraint::Length(3), // Header
             Constraint::Min(10),   // Content (one panel at a time)
@@ -548,16 +346,13 @@ impl TuiApp for NewItemWizard {
         ])
         .split(area);
 
-        // Header
         self.render_header(frame, chunks[0]);
 
-        // Content area - show panel based on current focus
         match self.focused.panel() {
             WizardPanel::Meta => self.render_meta_panel(frame, chunks[1]),
             WizardPanel::Attachments => self.render_attachments_panel(frame, chunks[1]),
         }
 
-        // Help bar
         self.render_help(frame, chunks[2]);
     }
 }
@@ -566,7 +361,6 @@ impl NewItemWizard {
     fn render_header(&self, frame: &mut Frame, area: Rect) {
         let current_panel = self.focused.panel();
 
-        // Panel indicators: Meta > Attachments
         let panels = [WizardPanel::Meta, WizardPanel::Attachments];
         let indicators: Vec<Span> = panels
             .iter()
@@ -584,13 +378,10 @@ impl NewItemWizard {
             })
             .collect();
 
-        let mode = if self.is_editing {
-            self.item_id
-                .as_ref()
-                .map_or_else(|| "Edit Item".to_string(), |id| format!("Edit {id}"))
-        } else {
-            "New Item".to_string()
-        };
+        let mode = self
+            .editing_id
+            .as_ref()
+            .map_or_else(|| "New Item".to_string(), |id| format!("Edit {id}"));
         let header = Paragraph::new(Line::from(indicators)).block(
             Block::default()
                 .borders(Borders::ALL)
@@ -601,7 +392,7 @@ impl NewItemWizard {
         frame.render_widget(header, area);
     }
 
-    fn render_meta_panel(&self, frame: &mut Frame, area: Rect) {
+    fn render_meta_panel(&mut self, frame: &mut Frame, area: Rect) {
         // Meta panel layout:
         // - Title input (full width, 3 rows)
         // - Category (left 50%) | Labels (right 50%)
@@ -611,26 +402,21 @@ impl NewItemWizard {
         ])
         .split(area);
 
-        // Title input
         let title_focused = self.focused == FocusedWidget::Title;
         self.render_title_widget(frame, chunks[0], title_focused);
 
-        // Category/Labels horizontal split (50/50)
         let split_chunks =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .split(chunks[1]);
 
-        // Category (left)
         let category_focused = self.focused == FocusedWidget::Category;
         self.render_category_widget(frame, split_chunks[0], category_focused);
 
-        // Labels (right)
         let labels_focused = self.focused == FocusedWidget::Labels;
         self.render_labels_widget(frame, split_chunks[1], labels_focused);
     }
 
     fn render_title_widget(&self, frame: &mut Frame, area: Rect, focused: bool) {
-        // Add warning if title is empty
         let input = if self.title_input.content().trim().is_empty() {
             self.title_input.clone().with_warning("required")
         } else {
@@ -639,59 +425,42 @@ impl NewItemWizard {
         input.render(area, frame.buffer_mut(), focused);
     }
 
-    fn render_category_widget(&self, frame: &mut Frame, area: Rect, focused: bool) {
-        // Build title with current selection
-        let current = self.category.as_deref().unwrap_or("(none)");
-        let title = format!("Category: {current}");
+    fn render_category_widget(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        let current = self.category.as_deref().unwrap_or(NO_CATEGORY);
+        self.category_list.set_title(format!("Category: {current}"));
 
-        if self.category_input_mode {
-            // Show input overlay for creating new category
-            let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).split(area);
-
-            let mut list = self.category_list.clone().with_title(&title);
-            list.render(chunks[0], frame.buffer_mut(), false);
-
-            self.category_input
-                .render(chunks[1], frame.buffer_mut(), true);
-        } else {
-            // Category list (SelectList renders its own border)
-            let mut list = self.category_list.clone().with_title(&title);
-            list.render(area, frame.buffer_mut(), focused);
+        let (list_area, input_area) = split_for_input(area, self.category_input.is_some());
+        self.category_list.render(
+            list_area,
+            frame.buffer_mut(),
+            focused && input_area.is_none(),
+        );
+        if let (Some(input), Some(area)) = (&self.category_input, input_area) {
+            input.render(area, frame.buffer_mut(), true);
         }
     }
 
-    fn render_labels_widget(&self, frame: &mut Frame, area: Rect, focused: bool) {
-        // Build title with selected labels
-        let selected: Vec<&str> = self.labels_list.selected_items();
-        let selection = if selected.is_empty() {
-            "(none)".to_string()
+    fn render_labels_widget(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        let checked = self.labels_list.checked_items().join(", ");
+        self.labels_list.set_title(if checked.is_empty() {
+            "Labels: (none)".to_string()
         } else {
-            selected.join(", ")
-        };
-        let title = format!("Labels: {selection}");
+            format!("Labels: {checked}")
+        });
 
-        if self.label_input_mode {
-            // Show input overlay for creating new label
-            let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).split(area);
-
-            let mut list = self.labels_list.clone().with_title(&title);
-            list.render(chunks[0], frame.buffer_mut(), false);
-
-            self.label_input.render(chunks[1], frame.buffer_mut(), true);
-        } else {
-            // Labels list (MultiSelect renders its own border)
-            let mut list = self.labels_list.clone().with_title(&title);
-            list.render(area, frame.buffer_mut(), focused);
+        let (list_area, input_area) = split_for_input(area, self.label_input.is_some());
+        self.labels_list.render(
+            list_area,
+            frame.buffer_mut(),
+            focused && input_area.is_none(),
+        );
+        if let (Some(input), Some(area)) = (&self.label_input, input_area) {
+            input.render(area, frame.buffer_mut(), true);
         }
     }
 
     fn render_attachments_panel(&self, frame: &mut Frame, area: Rect) {
         let focused = self.focused == FocusedWidget::Attachments;
-        let border_color = if focused {
-            Color::Cyan
-        } else {
-            Color::DarkGray
-        };
         let text_style = if focused {
             Style::default()
         } else {
@@ -700,20 +469,18 @@ impl NewItemWizard {
 
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color))
+            .border_style(border_style(focused))
             .title(" Attachments ");
 
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
-        // Split inner area: list + input
         let chunks = Layout::vertical([
             Constraint::Min(2),    // List
             Constraint::Length(3), // Input
         ])
         .split(inner);
 
-        // Attachments list
         let items: Vec<ListItem> = self
             .attachments
             .iter()
@@ -721,10 +488,11 @@ impl NewItemWizard {
             .map(|(i, a)| ListItem::new(format!("{}. {}", i + 1, a)).style(text_style))
             .collect();
 
-        let list = List::new(items);
-        frame.render_widget(list, chunks[0]);
+        // Scroll to the last one, which is the one that Backspace removes
+        let mut state = ListState::default();
+        state.select_last();
+        frame.render_stateful_widget(List::new(items), chunks[0], &mut state);
 
-        // Input
         self.attachment_input
             .render(chunks[1], frame.buffer_mut(), focused);
     }
@@ -738,7 +506,6 @@ impl NewItemWizard {
         let can_save = self.can_save();
         let is_input = self.is_input_mode();
 
-        // Build context-specific hints
         let context_spans: Vec<Span> = if is_input {
             vec![
                 Span::styled("Enter", key_on),
@@ -766,7 +533,6 @@ impl NewItemWizard {
             }
         };
 
-        // Navigation hints (disabled during input mode)
         let nav_spans: Vec<Span> = vec![
             Span::styled("Tab", if is_input { key_off } else { key_on }),
             Span::styled(" Next  ", if is_input { txt_off } else { txt_on }),
@@ -790,7 +556,6 @@ impl NewItemWizard {
             Span::styled(" Cancel", txt_on),
         ];
 
-        // Calculate widths
         let nav_width: usize = nav_spans.iter().map(|s| s.content.len()).sum();
         let context_width: usize = context_spans.iter().map(|s| s.content.len()).sum();
         let inner_width = area.width.saturating_sub(2) as usize;
@@ -799,7 +564,6 @@ impl NewItemWizard {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::DarkGray));
 
-        // Check if we need to stack vertically
         let needs_stacking = nav_width + context_width + 2 > inner_width;
 
         if needs_stacking && !context_spans.is_empty() {
@@ -819,54 +583,46 @@ impl NewItemWizard {
     }
 }
 
+/// Splits off an area at the bottom for the input of a new name, if there is one
+fn split_for_input(area: Rect, has_input: bool) -> (Rect, Option<Rect>) {
+    if !has_input {
+        return (area, None);
+    }
+    let [list_area, input_area] =
+        Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).areas(area);
+    (list_area, Some(input_area))
+}
+
 /// Parse a string containing shell-escaped paths separated by unescaped spaces or newlines.
 ///
 /// Paths can contain escaped spaces (e.g., `/path/to\ file.png`) and multiple
 /// paths are separated by unescaped spaces or newlines (\n, \r, \r\n).
 /// Returns individual paths with escape sequences removed.
 fn parse_shell_escaped_paths(input: &str) -> Vec<String> {
-    let mut paths = Vec::new();
-    let mut current = String::new();
-    let mut chars = input.chars().peekable();
+    let mut paths = vec![String::new()];
+    let mut chars = input.chars();
 
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\\' => {
-                // Check if this is an escape sequence
-                if let Some(&next) = chars.peek() {
-                    // Escaped character - consume it and add the literal character
-                    chars.next();
-                    current.push(next);
-                } else {
-                    // Trailing backslash - keep it
-                    current.push(ch);
-                }
-            }
-            ' ' | '\n' | '\r' => {
-                // Unescaped space or newline - this is a separator
-                let trimmed = current.trim().to_string();
-                if !trimmed.is_empty() {
-                    paths.push(trimmed);
-                }
-                current.clear();
-            }
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\n' | '\r' => paths.push(String::new()),
             _ => {
-                current.push(ch);
+                // A backslash escapes the next character, unless it's the last one
+                let literal = if c == '\\' { chars.next() } else { None };
+                if let Some(path) = paths.last_mut() {
+                    path.push(literal.unwrap_or(c));
+                }
             }
         }
     }
 
-    // Don't forget the last path
-    let trimmed = current.trim().to_string();
-    if !trimmed.is_empty() {
-        paths.push(trimmed);
-    }
-
+    paths.retain(|path| !path.trim().is_empty());
     paths
 }
 
 #[cfg(test)]
 mod tests {
+    use ratatui::{backend::TestBackend, Terminal};
+
     use super::*;
 
     #[test]
@@ -939,6 +695,115 @@ mod tests {
             result,
             vec!["/path/one.png", "/path/two.png", "/path/three.png"]
         );
+    }
+
+    fn press(wizard: &mut NewItemWizard, code: KeyCode) -> Option<AppResult<WizardOutput>> {
+        press_with(wizard, code, KeyModifiers::NONE)
+    }
+
+    fn press_with(
+        wizard: &mut NewItemWizard,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> Option<AppResult<WizardOutput>> {
+        wizard.handle_event(&TuiEvent::Key(KeyEvent::new(code, modifiers)))
+    }
+
+    fn save(wizard: &mut NewItemWizard) -> WizardOutput {
+        match press_with(wizard, KeyCode::Char('s'), KeyModifiers::CONTROL) {
+            Some(AppResult::Done(output)) => output,
+            other => panic!("expected output, got {other:?}"),
+        }
+    }
+
+    fn sample_wizard() -> NewItemWizard {
+        NewItemWizard::new(Vocabulary {
+            labels: vec!["bug".to_string()],
+            categories: vec!["bugs".to_string(), "By Hand".to_string()],
+        })
+        .with_title("Title")
+    }
+
+    #[test]
+    fn test_prefilled_values_are_kept() {
+        let mut wizard = sample_wizard()
+            .with_category(Some("unused".to_string()))
+            .with_labels(&["bug".to_string(), "from-template".to_string()]);
+
+        let output = save(&mut wizard);
+        assert_eq!(output.category.as_deref(), Some("unused"));
+        assert_eq!(output.labels, ["bug", "from-template"]);
+    }
+
+    #[test]
+    fn test_new_names_are_normalized() {
+        let mut wizard = sample_wizard();
+        press(&mut wizard, KeyCode::Tab);
+        press(&mut wizard, KeyCode::Up);
+        press(&mut wizard, KeyCode::Enter);
+        wizard.handle_event(&TuiEvent::Paste("../My Bugs".to_string()));
+        press(&mut wizard, KeyCode::Enter);
+
+        press(&mut wizard, KeyCode::Tab);
+        press(&mut wizard, KeyCode::Up);
+        press(&mut wizard, KeyCode::Enter);
+        wizard.handle_event(&TuiEvent::Paste("My Label".to_string()));
+        press(&mut wizard, KeyCode::Enter);
+
+        let output = save(&mut wizard);
+        assert_eq!(output.category.as_deref(), Some("---my-bugs"));
+        assert_eq!(output.labels, ["my-label"]);
+    }
+
+    #[test]
+    fn test_existing_category_is_taken_as_is() {
+        let mut wizard = sample_wizard();
+        press(&mut wizard, KeyCode::Tab);
+        press(&mut wizard, KeyCode::Down);
+        press(&mut wizard, KeyCode::Down);
+        press(&mut wizard, KeyCode::Enter);
+        assert_eq!(save(&mut wizard).category.as_deref(), Some("By Hand"));
+
+        press(&mut wizard, KeyCode::Down);
+        press(&mut wizard, KeyCode::Down);
+        press(&mut wizard, KeyCode::Enter);
+        assert_eq!(save(&mut wizard).category, None);
+    }
+
+    #[test]
+    fn test_unconfirmed_attachments_are_saved() {
+        let mut wizard = sample_wizard().with_attachments(vec!["1-a.png".to_string()]);
+        press(&mut wizard, KeyCode::BackTab);
+        for c in "b.png".chars() {
+            press(&mut wizard, KeyCode::Char(c));
+        }
+        assert_eq!(save(&mut wizard).attachments, ["1-a.png", "b.png"]);
+    }
+
+    #[test]
+    fn test_last_attachment_is_visible() {
+        let attachments = (1..=40).map(|i| format!("{i}-a.png")).collect();
+        let mut wizard = sample_wizard().with_attachments(attachments);
+        press(&mut wizard, KeyCode::BackTab);
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        terminal.draw(|frame| wizard.render(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("40-a.png"));
+    }
+
+    #[test]
+    fn test_escape_leaves_input_mode_first() {
+        let mut wizard = sample_wizard();
+        press(&mut wizard, KeyCode::Tab);
+        press(&mut wizard, KeyCode::Up);
+        press(&mut wizard, KeyCode::Enter);
+        assert!(press(&mut wizard, KeyCode::Esc).is_none());
+        assert!(matches!(
+            press(&mut wizard, KeyCode::Esc),
+            Some(AppResult::Cancelled)
+        ));
     }
 
     #[test]

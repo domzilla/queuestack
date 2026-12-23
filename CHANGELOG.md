@@ -8,6 +8,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `close` and `reopen` now refuse templates and items outside of the project.
+- Categories can no longer have the name of the archive or template directory.
+- IDs and dates are written to item files without quotes.
+- Building from source requires Rust 1.88.
+
+### Fixed
+- Changing the title now keeps the attachments with the item.
+- Changing the category of a closed item or template no longer moves it to the open items.
+- Items with a custom `id_pattern` or a renamed file can be found by ID.
+- Moving or creating an item and adding an attachment never overwrite an existing file.
+- An item can no longer end up in the archive with an open status if its file can't be written.
+- Fields that queuestack doesn't know are kept when an item is saved. If that's not possible, the item isn't changed.
+- `qs setup` no longer breaks configs whose values contain quotes, and saving the user name keeps the comments.
+- A global config that contains both the old and the new name of the ID pattern can be loaded.
+- Editing an item in the TUI now renames the file, removes attachments, normalizes labels and categories, and skips the editor with `Ctrl+Alt+S`.
+- Editing an item in the TUI keeps changes made to the file in the meantime.
+- The wizard keeps the labels and file attachments of a template, and attachments that were typed but not confirmed with `Enter`.
+- `qs new --no-interactive` never opens the wizard or asks for a name.
+- `list` finds labels and categories no matter how they are spelled, and applies its filters to `--templates`.
+- `update --remove-label` removes labels that were written by hand.
+- Removing an attachment only deletes files in the item's attachment directory.
+- If an attachment can't be copied, the ones added before it and all other changes are kept.
+- Repeated labels are only added once.
+- Long lists and long text in input fields scroll everywhere in the TUI.
+- An empty `$VISUAL` or `$EDITOR` is ignored.
+- `Ctrl+C` works everywhere in the TUI.
+- `qs list` no longer crashes if its output is closed early, like by `head`.
+
+## [0.5.7] - 2026-02-20
+
+### Changed
 - `list --labels --no-interactive` and `list --categories --no-interactive` now output plain names, one per line, with no count suffix. Uncategorized items are omitted from the categories list.
 
 ## [0.5.6] - 2026-02-04

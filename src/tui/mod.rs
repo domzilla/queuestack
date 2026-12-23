@@ -1,6 +1,9 @@
-//! Terminal User Interface module for queuestack.
+//! # Terminal User Interface
 //!
 //! Provides interactive TUI components using ratatui.
+//!
+//! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
+//! Licensed under the MIT License.
 
 pub mod event;
 pub mod screens;
@@ -8,10 +11,13 @@ pub mod terminal;
 pub mod widgets;
 
 use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 
-use crate::tui::event::{EventHandler, TuiEvent};
-use crate::tui::terminal::TerminalGuard;
+use crate::tui::{
+    event::{EventHandler, TuiEvent},
+    terminal::TerminalGuard,
+};
 
 /// Result of a TUI application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +48,7 @@ pub trait TuiApp {
 /// Run a TUI application to completion.
 ///
 /// Returns `Ok(Some(output))` if completed successfully,
-/// `Ok(None)` if cancelled, or an error.
+/// `Ok(None)` if cancelled, or an error. Ctrl+C cancels any application.
 pub fn run<A: TuiApp>(mut app: A) -> Result<Option<A::Output>> {
     let mut terminal = TerminalGuard::new()?;
     let events = EventHandler::default();
@@ -51,6 +57,9 @@ pub fn run<A: TuiApp>(mut app: A) -> Result<Option<A::Output>> {
         terminal.terminal().draw(|frame| app.render(frame))?;
 
         let event = events.next()?;
+        if matches!(event, TuiEvent::Key(key) if is_ctrl(key, 'c')) {
+            return Ok(None);
+        }
         if let Some(result) = app.handle_event(&event) {
             return match result {
                 AppResult::Done(output) => Ok(Some(output)),
@@ -58,4 +67,9 @@ pub fn run<A: TuiApp>(mut app: A) -> Result<Option<A::Output>> {
             };
         }
     }
+}
+
+/// Checks if a key is a character pressed together with Ctrl.
+pub(crate) fn is_ctrl(key: KeyEvent, c: char) -> bool {
+    key.code == KeyCode::Char(c) && key.modifiers.contains(KeyModifiers::CONTROL)
 }

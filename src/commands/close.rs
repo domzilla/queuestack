@@ -7,64 +7,44 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 
-use crate::{config::Config, item::Status, storage, ui};
+use crate::{
+    config::Config,
+    item::Status,
+    storage::{self, ItemRef, LoadedItem},
+    ui,
+};
 
 /// Executes the close command.
 pub fn execute_close(id: Option<String>, file: Option<PathBuf>) -> Result<()> {
-    execute_status_change(id, file, StatusChange::Close)
+    change_status(id, file, Status::Closed)
 }
 
 /// Executes the reopen command.
 pub fn execute_reopen(id: Option<String>, file: Option<PathBuf>) -> Result<()> {
-    execute_status_change(id, file, StatusChange::Reopen)
+    change_status(id, file, Status::Open)
 }
 
-/// Specifies the type of status change operation.
-#[derive(Clone, Copy)]
-enum StatusChange {
-    Close,
-    Reopen,
-}
-
-/// Unified implementation for close/reopen operations.
-fn execute_status_change(
-    id: Option<String>,
-    file: Option<PathBuf>,
-    operation: StatusChange,
-) -> Result<()> {
+fn change_status(id: Option<String>, file: Option<PathBuf>, status: Status) -> Result<()> {
     let config = Config::load()?;
+    let LoadedItem { path, mut item } = ItemRef::from_options(id, file)?.resolve(&config)?;
 
-    // Resolve item from --id or --file
-    let item_ref = storage::ItemRef::from_options(id, file)?;
-    let storage::LoadedItem { path, mut item } = item_ref.resolve(&config)?;
-
-    // Determine operation parameters
-    let (target_status, verb, state_name) = match operation {
-        StatusChange::Close => (Status::Closed, "Closed", "closed"),
-        StatusChange::Reopen => (Status::Open, "Reopened", "open"),
-    };
-
-    // Check if already in target state
-    if item.status() == target_status {
-        anyhow::bail!("Item '{}' is already {}", item.id(), state_name);
+    if item.status() == status {
+        bail!("Item '{}' is already {status}", item.id());
+    }
+    if item.status() == Status::Template {
+        bail!("Item '{}' is a template", item.id());
     }
 
-    // Update status and save
-    item.set_status(target_status);
-    item.save(&path)?;
-
-    // Move to/from archive
-    let (new_path, warnings) = match operation {
-        StatusChange::Close => storage::archive_item(&config, &path)?,
-        StatusChange::Reopen => storage::unarchive_item(&config, &path)?,
+    item.set_status(status);
+    let (verb, (new_path, warnings)) = if status == Status::Closed {
+        ("Closed", storage::archive_item(&config, &path, &item)?)
+    } else {
+        ("Reopened", storage::unarchive_item(&config, &path, &item)?)
     };
 
-    // Print any attachment move warnings
     ui::print_warnings(&warnings);
-
-    // Print success message
     ui::print_success(verb, &config, &new_path);
 
     Ok(())

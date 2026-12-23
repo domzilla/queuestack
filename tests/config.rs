@@ -8,156 +8,43 @@
 
 mod common;
 
-use common::{create_test_item, GlobalConfigBuilder, ProjectConfigBuilder, TestEnv};
-use queuestack::commands::{self, execute_close, InteractiveArgs, NewArgs};
-use queuestack::config::GlobalConfig;
-
-// =============================================================================
-// Config Combination Tests (interactive + no_interactive)
-// =============================================================================
-
-/// Tests that commands work correctly with interactive=true and no_interactive=false.
-/// Note: Editor won't actually open in tests because stdout is not a terminal.
-#[test]
-fn test_config_interactive_true_no_interactive_false() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(true).build());
-    commands::init().expect("init should succeed");
-
-    // With interactive=true and no_interactive=false, editor would open (if terminal)
-    let args = NewArgs {
-        title: Some("Test".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: false,
-        }, // Would open editor if in terminal
-        as_template: false,
-        from_template: None,
-    };
-
-    let result = commands::new(args);
-    assert!(result.is_ok(), "new should succeed");
-    assert_eq!(env.count_all_items(), 1);
-}
-
-/// Tests that no_interactive flag overrides interactive=true config.
-#[test]
-fn test_config_interactive_true_no_interactive_true() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(true).build());
-    commands::init().expect("init should succeed");
-
-    // With no_interactive=true, editor should never open
-    let args = NewArgs {
-        title: Some("Test".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        }, // Overrides interactive
-        as_template: false,
-        from_template: None,
-    };
-
-    let result = commands::new(args);
-    assert!(result.is_ok(), "new should succeed");
-    assert_eq!(env.count_all_items(), 1);
-}
-
-/// Tests that with interactive=false, editor never opens regardless of no_interactive.
-#[test]
-fn test_config_interactive_false_no_interactive_false() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    // With interactive=false, editor should never open
-    let args = NewArgs {
-        title: Some("Test".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: false,
-        }, // Doesn't matter since interactive is false
-        as_template: false,
-        from_template: None,
-    };
-
-    let result = commands::new(args);
-    assert!(result.is_ok(), "new should succeed");
-    assert_eq!(env.count_all_items(), 1);
-}
-
-/// Tests that both interactive=false and no_interactive=true definitely prevents editor.
-#[test]
-fn test_config_interactive_false_no_interactive_true() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    let args = NewArgs {
-        title: Some("Test".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
-    };
-
-    let result = commands::new(args);
-    assert!(result.is_ok(), "new should succeed");
-    assert_eq!(env.count_all_items(), 1);
-}
+use common::{
+    create_test_item, qs_cmd, setup_test_env, GlobalConfigBuilder, ProjectConfigBuilder, TestEnv,
+    NO_INTERACTIVE,
+};
+use queuestack::{
+    commands::{self, execute_close, NewArgs},
+    config::GlobalConfig,
+    Item,
+};
 
 // =============================================================================
 // use_git_user Config Tests
 // =============================================================================
 
-/// Tests that use_git_user=false prevents using git user.name even if available.
+/// Without a user_name, the name in the git config is only used if that's allowed.
 #[test]
-fn test_use_git_user_disabled() {
-    let env = TestEnv::new();
-    // Explicit user_name set, use_git_user=false should not matter
-    env.write_global_config(
-        &GlobalConfigBuilder::new()
-            .user_name("Explicit User")
-            .use_git_user(false)
-            .build(),
-    );
-    commands::init().expect("init should succeed");
-
-    let args = NewArgs {
-        title: Some("Test".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+fn test_use_git_user_without_user_name() {
+    let env = setup_test_env();
+    std::fs::write(
+        env.home_dir.path().join(".gitconfig"),
+        "[user]\nname = Git User\n",
+    )
+    .unwrap();
+    let new = |use_git_user: bool| {
+        env.write_global_config(&format!("use_git_user = {use_git_user}\n"));
+        qs_cmd(&env)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["new", "Task", "--no-interactive"])
+            .assert()
     };
 
-    commands::new(args).expect("new should succeed");
+    new(false).code(1).stdout("");
+    assert!(env.list_stack_files().is_empty());
 
-    let files = env.list_stack_files();
-    let content = env.read_item(&files[0]);
-    assert!(
-        content.contains("author: Explicit User"),
-        "Should use explicit user_name"
-    );
+    new(true).success();
+    let item = Item::load(&env.list_stack_files()[0]).unwrap();
+    assert_eq!(item.author(), "Git User");
 }
 
 /// Tests that use_git_user=true allows falling back to git config.
@@ -177,15 +64,8 @@ fn test_use_git_user_enabled_with_explicit_name() {
 
     let args = NewArgs {
         title: Some("Test".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -201,47 +81,6 @@ fn test_use_git_user_enabled_with_explicit_name() {
 // =============================================================================
 // editor Config Tests
 // =============================================================================
-
-/// Tests that custom editor config is parsed correctly.
-/// Note: Editor won't actually open in tests (not a terminal), but we verify
-/// the config value is stored and retrievable.
-#[test]
-fn test_custom_editor_config() {
-    let env = TestEnv::new();
-    env.write_global_config(
-        &GlobalConfigBuilder::new()
-            .editor("nvim")
-            .interactive(false) // Don't try to open
-            .build(),
-    );
-    commands::init().expect("init should succeed");
-
-    // Verify config was written correctly
-    let content = env.read_global_config();
-    assert!(
-        content.contains("editor = \"nvim\""),
-        "Editor should be set in config"
-    );
-}
-
-/// Tests editor with arguments (like "code --wait").
-#[test]
-fn test_editor_with_arguments() {
-    let env = TestEnv::new();
-    env.write_global_config(
-        &GlobalConfigBuilder::new()
-            .editor("code --wait")
-            .interactive(false)
-            .build(),
-    );
-    commands::init().expect("init should succeed");
-
-    let content = env.read_global_config();
-    assert!(
-        content.contains("editor = \"code --wait\""),
-        "Editor with args should be set"
-    );
-}
 
 /// Tests that Config::editor() returns the configured value.
 #[test]
@@ -265,9 +104,6 @@ fn test_config_editor_resolution() {
     );
 }
 
-// Note: Editor env var fallback (VISUAL/EDITOR) is tested at the unit level
-// in src/config/mod.rs. We don't test it here to avoid modifying shell env vars.
-
 // =============================================================================
 // Custom Config Directory Tests
 // =============================================================================
@@ -285,15 +121,8 @@ fn test_custom_stack_directory() {
 
     let args = NewArgs {
         title: Some("Task".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -333,74 +162,6 @@ fn test_custom_archive_directory() {
 // =============================================================================
 // Global Config Isolation Tests
 // =============================================================================
-
-#[test]
-fn test_global_config_isolation() {
-    // Verify that tests don't affect each other's global config
-    let env1 = TestEnv::new();
-    env1.write_global_config(&GlobalConfigBuilder::new().user_name("User One").build());
-    drop(env1);
-
-    let env2 = TestEnv::new();
-    assert!(
-        !env2.global_config_path().exists(),
-        "New env should not have previous env's config"
-    );
-}
-
-#[test]
-fn test_different_users_in_parallel() {
-    // Note: These run sequentially due to ENV_LOCK, but test the isolation
-    {
-        let env = TestEnv::new();
-        env.write_global_config(&GlobalConfigBuilder::new().user_name("Alice").build());
-        commands::init().expect("init should succeed");
-
-        let args = NewArgs {
-            title: Some("Alice's Task".to_string()),
-            labels: vec![],
-            category: None,
-            attachments: vec![],
-            interactive: InteractiveArgs {
-                interactive: false,
-                no_interactive: true,
-            },
-            as_template: false,
-            from_template: None,
-        };
-
-        commands::new(args).expect("new should succeed");
-
-        let files = env.list_stack_files();
-        let content = env.read_item(&files[0]);
-        assert!(content.contains("author: Alice"), "Should be Alice's item");
-    }
-
-    {
-        let env = TestEnv::new();
-        env.write_global_config(&GlobalConfigBuilder::new().user_name("Bob").build());
-        commands::init().expect("init should succeed");
-
-        let args = NewArgs {
-            title: Some("Bob's Task".to_string()),
-            labels: vec![],
-            category: None,
-            attachments: vec![],
-            interactive: InteractiveArgs {
-                interactive: false,
-                no_interactive: true,
-            },
-            as_template: false,
-            from_template: None,
-        };
-
-        commands::new(args).expect("new should succeed");
-
-        let files = env.list_stack_files();
-        let content = env.read_item(&files[0]);
-        assert!(content.contains("author: Bob"), "Should be Bob's item");
-    }
-}
 
 // =============================================================================
 // Config Validation Tests (setup command updates)
@@ -595,4 +356,34 @@ default_id_pattern = "%y%j-%RRR"
         config.id_pattern, "%y%j-%RRR",
         "ID pattern value should be preserved"
     );
+}
+
+/// Setup rewrites the config if a field is missing, which must not break quoted values.
+#[test]
+fn test_setup_keeps_quoted_values() {
+    let env = TestEnv::new();
+    let editor = r#"nvim -c ":normal G""#;
+    env.write_global_config(&format!("editor = '{editor}'\n"));
+
+    qs_cmd(&env)
+        .args(["setup", "--shell", "fish"])
+        .assert()
+        .success();
+
+    let config = GlobalConfig::load().unwrap();
+    assert_eq!(config.editor.as_deref(), Some(editor));
+    let completions = env.home_dir.path().join(".config/fish/completions/qs.fish");
+    assert!(completions.exists());
+}
+
+/// The new name wins if a config contains both, which can happen when it's edited by hand.
+#[test]
+fn test_legacy_field_next_to_new_one() {
+    let env = TestEnv::new();
+    env.write_global_config("default_id_pattern = \"old\"\nid_pattern = \"new\"\n");
+
+    assert_eq!(GlobalConfig::load().unwrap().id_pattern, "new");
+    GlobalConfig::update_if_needed().unwrap();
+    assert!(!env.read_global_config().contains("default_id_pattern"));
+    assert_eq!(GlobalConfig::load().unwrap().id_pattern, "new");
 }

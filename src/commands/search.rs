@@ -5,75 +5,66 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use std::io::IsTerminal;
+use anyhow::{anyhow, bail, Result};
 
-use anyhow::Result;
-
-use super::list::{collect_items, sort_items, SortBy};
-use crate::item::FilterCriteria;
-use crate::{config::Config, item::search::matches_query, ui, ui::InteractiveArgs};
+use super::list::{collect_items, sort_items, SortBy, StatusFilter};
+use crate::{
+    config::Config,
+    item::{matches_query, FilterCriteria},
+    ui::{self, InteractiveArgs},
+};
 
 /// Arguments for the search command
+#[derive(Debug, Default)]
 pub struct SearchArgs {
     pub query: String,
+    /// Also search the body
     pub full_text: bool,
     pub interactive: InteractiveArgs,
+    /// Search closed items instead of open ones
     pub closed: bool,
 }
 
 /// Executes the search command.
 pub fn execute(args: &SearchArgs) -> Result<()> {
-    // Empty query = no matches
+    // The Mac app matches "No items found"
+    let no_items_error = || anyhow!("No items found matching \"{}\"", args.query);
+
     if args.query.trim().is_empty() {
-        anyhow::bail!("No items found matching \"{}\"", args.query);
+        return Err(no_items_error());
     }
 
     let config = Config::load()?;
-
-    // Collect all items (no pre-filtering, search applied after)
-    let mut items = collect_items(&config, args.closed, &FilterCriteria::default());
-
-    // Filter by search query
+    let status = if args.closed {
+        StatusFilter::Closed
+    } else {
+        StatusFilter::Open
+    };
+    let mut items = collect_items(&config, status, &FilterCriteria::default());
     items.retain(|item| matches_query(item, &args.query, args.full_text));
-
-    // Sort by ID for consistent ordering
     sort_items(&mut items, SortBy::Id);
 
     if items.is_empty() {
-        anyhow::bail!("No items found matching \"{}\"", args.query);
+        return Err(no_items_error());
     }
 
-    // Resolve interactive mode (without terminal check - handled separately)
-    let interactive = args.interactive.is_enabled(&config);
-
-    // Non-interactive mode: just print the list
-    if !interactive {
-        for item in &items {
-            if let Some(ref path) = item.path {
-                println!("{}", config.relative_path(path).display());
-            }
-        }
-        return Ok(());
+    if !args.interactive.is_enabled(&config) {
+        return ui::print_paths(&items, &config);
     }
 
-    // Single match: open directly
-    if items.len() == 1 {
-        ui::open_item_in_editor(&items[0], &config)?;
-        return Ok(());
+    if let [item] = items.as_slice() {
+        return ui::open_item_in_editor(item, &config);
     }
 
-    // Multiple matches: interactive selection
-    if !std::io::stdout().is_terminal() {
-        anyhow::bail!(
+    if !args.interactive.should_run(&config) {
+        bail!(
             "Multiple items found ({}) but not running in a terminal. Use --no-interactive to list them.",
             items.len()
         );
     }
 
-    let Some(selection) = ui::select_item("Select an item", &items, &config)? else {
-        return Ok(()); // User cancelled
+    let Some(selection) = ui::select_item("Select an item", &items, &config, true)? else {
+        return Ok(());
     };
-    ui::open_item_in_editor(&items[selection], &config)?;
-
-    Ok(())
+    ui::open_item_in_editor(&items[selection], &config)
 }

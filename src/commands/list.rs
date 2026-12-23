@@ -6,20 +6,18 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use std::cmp::Reverse;
-use std::path::PathBuf;
+use std::{cmp::Reverse, collections::HashMap, path::PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use owo_colors::OwoColorize;
 
+use super::{edit, execute_close, execute_reopen};
 use crate::{
-    commands,
     config::Config,
+    constants::{NO_CATEGORIES_MESSAGE, NO_ITEMS_MESSAGE, NO_LABELS_MESSAGE, UNCATEGORIZED},
     item::{matches_filter, FilterCriteria, Item},
-    storage,
-    tui::screens::ItemAction,
-    ui,
-    ui::InteractiveArgs,
+    storage::{self, ItemRef, LoadedItem, Vocabulary},
+    ui::{self, InteractiveArgs, ItemAction},
 };
 
 /// Sort order for listing
@@ -32,19 +30,17 @@ pub enum SortBy {
 }
 
 /// Status filter for item listing
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StatusFilter {
     /// Show only open/active items (default)
     #[default]
     Open,
     /// Show only closed/archived items
     Closed,
-    /// Show all items regardless of status
-    All,
 }
 
 /// Special list modes
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ListMode {
     /// Standard item listing (default)
     #[default]
@@ -62,6 +58,7 @@ pub enum ListMode {
 }
 
 /// Filter options for listing
+#[derive(Debug, Default)]
 pub struct ListOptions {
     pub mode: ListMode,
     pub status: StatusFilter,
@@ -76,48 +73,36 @@ pub struct ListOptions {
     pub file: Option<PathBuf>,
 }
 
-impl Default for ListOptions {
-    fn default() -> Self {
-        Self {
-            mode: ListMode::default(),
-            status: StatusFilter::default(),
-            labels: Vec::new(),
-            author: None,
-            category: None,
-            sort: SortBy::Id,
-            interactive: InteractiveArgs::default(),
-            id: None,
-            file: None,
+impl ListOptions {
+    fn criteria(&self) -> FilterCriteria {
+        FilterCriteria {
+            labels: self.labels.clone(),
+            author: self.author.clone(),
+            category: self.category.clone(),
+            ..FilterCriteria::default()
         }
     }
 }
 
-/// Collects and filters items from storage.
-///
-/// If `include_archived` is true, collects from archive directory,
-/// otherwise collects from the main stack directory.
+/// Loads the open or closed items that match the filter.
 pub fn collect_items(
     config: &Config,
-    include_archived: bool,
-    filter: &FilterCriteria,
+    status: StatusFilter,
+    criteria: &FilterCriteria,
 ) -> Vec<Item> {
-    let paths: Vec<_> = if include_archived {
-        storage::walk_archived(config).collect()
-    } else {
-        storage::walk_items(config).collect()
+    let mut items = match status {
+        StatusFilter::Open => storage::load_items(storage::walk_items(config)),
+        StatusFilter::Closed => storage::load_items(storage::walk_archived(config)),
     };
+    retain_matching(&mut items, config, criteria);
+    items
+}
 
-    paths
-        .into_iter()
-        .filter_map(|path| Item::load(&path).ok())
-        .filter(|item| {
-            let category = item
-                .path
-                .as_ref()
-                .and_then(|p| storage::derive_category(config, p));
-            matches_filter(item, filter, category.as_deref())
-        })
-        .collect()
+fn retain_matching(items: &mut Vec<Item>, config: &Config, criteria: &FilterCriteria) {
+    items.retain(|item| {
+        let category = storage::item_category(config, item);
+        matches_filter(item, criteria, category.as_deref())
+    });
 }
 
 /// Sorts items in place by the given sort order.
@@ -129,133 +114,51 @@ pub fn sort_items(items: &mut [Item], sort: SortBy) {
     }
 }
 
-/// Collect unique labels from items, sorted alphabetically.
-fn collect_unique_labels(items: &[Item]) -> Vec<String> {
-    let mut labels: Vec<String> = items
-        .iter()
-        .flat_map(|item| item.labels().to_vec())
-        .collect::<std::collections::HashSet<_>>()
-        .into_iter()
-        .collect();
-    labels.sort();
-    labels
-}
-
-/// Collect unique categories from items, sorted alphabetically.
-fn collect_unique_categories(items: &[Item], config: &Config) -> Vec<String> {
-    let mut categories: Vec<String> = items
-        .iter()
-        .filter_map(|item| {
-            item.path
-                .as_ref()
-                .and_then(|p| storage::derive_category(config, p))
-        })
-        .collect::<std::collections::HashSet<_>>()
-        .into_iter()
-        .collect();
-    categories.sort();
-    categories
-}
-
 /// Executes the list command.
-pub fn execute(filter: &ListOptions) -> Result<()> {
+pub fn execute(options: ListOptions) -> Result<()> {
     let config = Config::load()?;
 
-    match filter.mode {
-        ListMode::Items => execute_items(filter, &config),
-        ListMode::Labels => execute_labels(filter, &config),
-        ListMode::Categories => execute_categories(filter, &config),
-        ListMode::Attachments => execute_attachments(filter, &config),
-        ListMode::Meta => execute_meta(filter, &config),
-        ListMode::Templates => execute_templates(filter, &config),
+    match options.mode {
+        ListMode::Items => execute_items(&options, &config),
+        ListMode::Labels => execute_facet(&LABELS, options.interactive, &config),
+        ListMode::Categories => execute_facet(&CATEGORIES, options.interactive, &config),
+        ListMode::Attachments => execute_attachments(options, &config),
+        ListMode::Meta => execute_meta(options, &config),
+        ListMode::Templates => execute_templates(&options, &config),
     }
 }
 
 /// Lists items (default mode).
-fn execute_items(filter: &ListOptions, config: &Config) -> Result<()> {
-    // Collect items based on status filter
-    let item_filter = FilterCriteria {
-        labels: filter.labels.clone(),
-        author: filter.author.clone(),
-        category: filter.category.clone(),
-        ..FilterCriteria::default()
-    };
-
-    let mut items = match filter.status {
-        StatusFilter::Open => collect_items(config, false, &item_filter),
-        StatusFilter::Closed => collect_items(config, true, &item_filter),
-        StatusFilter::All => {
-            let mut open = collect_items(config, false, &item_filter);
-            let closed = collect_items(config, true, &item_filter);
-            open.extend(closed);
-            open
-        }
-    };
-
-    // Sort items
-    sort_items(&mut items, filter.sort);
-
-    // Display
+fn execute_items(options: &ListOptions, config: &Config) -> Result<()> {
+    let mut items = collect_items(config, options.status, &options.criteria());
     if items.is_empty() {
-        println!("No items found.");
+        println!("{NO_ITEMS_MESSAGE}");
         return Ok(());
     }
+    sort_items(&mut items, options.sort);
 
-    // Check interactive mode
-    if !filter.interactive.should_run(config) {
-        // Non-interactive: print file paths
-        for item in &items {
-            if let Some(ref path) = item.path {
-                println!("{}", config.relative_path(path).display());
-            }
-        }
-        return Ok(());
+    if !options.interactive.should_run(config) {
+        return ui::print_paths(&items, config);
     }
 
-    // Collect available labels and categories for filter overlay
-    let available_labels = collect_unique_labels(&items);
-    let available_categories = collect_unique_categories(&items, config);
-
-    // Interactive: TUI selection with actions
-    let Some(action) = ui::select_item_with_actions(
-        "Select an item",
-        &items,
-        config,
-        available_labels,
-        available_categories,
-    )?
-    else {
-        return Ok(()); // User cancelled
-    };
-
-    handle_item_action(action, config)?;
-
+    let vocabulary = Vocabulary::new(config, &items);
+    if let Some(action) = ui::select_item_with_actions("Select an item", items, config, vocabulary)?
+    {
+        handle_item_action(action, config)?;
+    }
     Ok(())
 }
 
 /// Handle an action selected from the item action popup.
 fn handle_item_action(action: ItemAction, config: &Config) -> Result<()> {
     match action {
-        ItemAction::View(path) => {
-            // Open in editor
-            let item = Item::load(&path)?;
-            ui::open_item_in_editor(&item, config)?;
-        }
-        ItemAction::Edit(path) => {
-            // Launch edit wizard
-            execute_edit_wizard(&path, config)?;
-        }
-        ItemAction::Close(path) => {
-            commands::execute_close(None, Some(path))?;
-        }
-        ItemAction::Reopen(path) => {
-            commands::execute_reopen(None, Some(path))?;
-        }
+        ItemAction::View(path) => ui::open_item_in_editor(&Item::load(&path)?, config),
+        ItemAction::Edit(path) => edit::execute(&path, config),
+        ItemAction::Close(path) => execute_close(None, Some(path)),
+        ItemAction::Reopen(path) => execute_reopen(None, Some(path)),
         ItemAction::Delete(path) => {
-            // Show confirmation dialog
             let item = Item::load(&path)?;
-            let message = format!("Delete '{}'?", item.title());
-            if ui::confirm(&message)? == Some(true) {
+            if ui::confirm(&format!("Delete '{}'?", item.title()))? == Some(true) {
                 storage::delete_item(&path)?;
                 println!(
                     "{} Deleted: {}",
@@ -263,404 +166,143 @@ fn handle_item_action(action: ItemAction, config: &Config) -> Result<()> {
                     config.relative_path(&path).display()
                 );
             }
+            Ok(())
         }
     }
-
-    Ok(())
 }
 
-/// Execute the edit wizard for an existing item.
-fn execute_edit_wizard(path: &std::path::Path, config: &Config) -> Result<()> {
-    use crate::tui::{self, screens::NewItemWizard};
-
-    // Load the item
-    let item = Item::load(path)?;
-
-    // Collect existing metadata
-    let (existing_categories, existing_labels) = commands::new::collect_existing_metadata(config);
-
-    // Get current category from path
-    let current_category = storage::derive_category(config, path);
-
-    // Create pre-populated wizard
-    let wizard = NewItemWizard::new(existing_categories, existing_labels)
-        .with_title(item.title())
-        .with_attachments(item.attachments().to_vec())
-        .with_category(current_category.clone())
-        .with_labels(item.labels())
-        .with_item_id(item.id())
-        .for_editing();
-
-    // Run wizard
-    let Some(output) = tui::run(wizard)? else {
-        println!("{}", "Cancelled.".dimmed());
-        return Ok(());
-    };
-
-    // Apply changes (body is edited in external editor, not in wizard)
-    let mut updated = item;
-    updated.set_title(output.title);
-    updated.frontmatter.labels = output.labels;
-
-    // Handle new attachments
-    if !output.attachments.is_empty() {
-        // For new attachments, we need to process them
-        for source in &output.attachments {
-            // Skip existing attachments
-            if updated.attachments().contains(source) {
-                continue;
-            }
-            // Process new attachment
-            if let Ok(result) = storage::process_attachment(source, &mut updated, path) {
-                match result {
-                    storage::AttachmentResult::UrlAdded(url) => {
-                        println!("  {} {}", "+".green(), url);
-                    }
-                    storage::AttachmentResult::FileCopied { original, new_name } => {
-                        println!("  {} {} -> {}", "+".green(), original, new_name);
-                    }
-                    storage::AttachmentResult::FileNotFound(p) => {
-                        eprintln!("  {} File not found: {}", "!".yellow(), p);
-                    }
-                }
-            }
-        }
-    }
-
-    // Save the item
-    updated.save(path)?;
-
-    // Handle category change - need to move file
-    let final_path = if output.category == current_category {
-        ui::print_success("Updated", config, path);
-        path.to_path_buf()
-    } else {
-        // Move to new category
-        let (new_path, warnings) =
-            storage::move_to_category(config, path, output.category.as_deref())?;
-        ui::print_warnings(&warnings);
-        ui::print_success("Updated", config, &new_path);
-        new_path
-    };
-
-    // Open editor for content editing
-    crate::editor::open(&final_path, config).context("Failed to open editor")?;
-
-    Ok(())
+/// A property of items whose values can be listed
+struct Facet {
+    /// The values of an item, with `None` for items without one that are listed nevertheless
+    values: fn(&Item, &Config) -> Vec<Option<String>>,
+    empty_message: &'static str,
+    prompt: &'static str,
 }
 
-/// Lists all unique labels across items.
-fn execute_labels(filter: &ListOptions, config: &Config) -> Result<()> {
-    let item_filter = FilterCriteria::default();
+const LABELS: Facet = Facet {
+    values: |item, _| item.labels().iter().cloned().map(Some).collect(),
+    empty_message: NO_LABELS_MESSAGE,
+    prompt: "Select a label to filter by",
+};
 
-    // Load all items to get complete label vocabulary
-    let all_items = storage::load_all_items(config);
-    let all_label_counts = ui::count_by_many(&all_items, |item: &Item| item.labels().to_vec());
+const CATEGORIES: Facet = Facet {
+    values: |item, config| vec![storage::item_category(config, item)],
+    empty_message: NO_CATEGORIES_MESSAGE,
+    prompt: "Select a category to filter by",
+};
 
-    if all_label_counts.is_empty() {
-        println!("No labels found.");
+/// Lists all unique values of a facet across items, those with the most open items first.
+fn execute_facet(facet: &Facet, interactive: InteractiveArgs, config: &Config) -> Result<()> {
+    let open_items = storage::load_items(storage::walk_items(config));
+    let closed_items = storage::load_items(storage::walk_archived(config));
+
+    let mut open_counts: HashMap<Option<String>, usize> = HashMap::new();
+    for value in open_items
+        .iter()
+        .flat_map(|item| (facet.values)(item, config))
+    {
+        *open_counts.entry(value).or_default() += 1;
+    }
+    for value in closed_items
+        .iter()
+        .flat_map(|item| (facet.values)(item, config))
+    {
+        open_counts.entry(value).or_default();
+    }
+
+    if open_counts.is_empty() {
+        println!("{}", facet.empty_message);
         return Ok(());
     }
 
-    // Count only open items per label (for display and selectability)
-    let open_items = collect_items(config, false, &item_filter);
-    let open_label_counts = ui::count_by_many(&open_items, |item: &Item| item.labels().to_vec());
+    let mut values: Vec<(Option<String>, usize)> = open_counts.into_iter().collect();
+    values.sort_by_cached_key(|(value, count)| (Reverse(*count), value.is_none(), value.clone()));
 
-    // Build label list: all labels with their open counts
-    let mut labels: Vec<(String, usize)> = all_label_counts
-        .keys()
-        .map(|label| {
-            let open_count = open_label_counts.get(label).copied().unwrap_or(0);
-            (label.clone(), open_count)
-        })
-        .collect();
-
-    // Sort by open count (descending), then alphabetically
-    labels.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-
-    // Check interactive mode
-    if !filter.interactive.should_run(config) {
-        // Non-interactive: print label names, one per line
-        for (label, _) in &labels {
-            println!("{label}");
-        }
-        return Ok(());
+    if !interactive.should_run(config) {
+        return ui::print_lines(values.iter().filter_map(|(value, _)| value.as_ref()));
     }
 
-    // Interactive selection - show all labels but only allow selecting ones with open items
-    let selectable_indices: Vec<usize> = labels
+    let options: Vec<String> = values
         .iter()
-        .enumerate()
-        .filter(|(_, (_, count))| *count > 0)
-        .map(|(i, _)| i)
+        .map(|(value, count)| format!("{} ({count})", value.as_deref().unwrap_or(UNCATEGORIZED)))
         .collect();
+    let selectable_indices: Vec<usize> = (0..values.len()).filter(|&i| values[i].1 > 0).collect();
 
-    // Build display options
-    let options: Vec<String> = labels
-        .iter()
-        .map(|(label, count)| format!("{label} ({count})"))
-        .collect();
-
-    // Show TUI even if all items are disabled (user can view and ESC to exit)
-    let Some(selection) = ui::select_from_list_filtered(
-        "Select a label to filter by",
-        &options,
-        &selectable_indices,
-    )?
+    // Show TUI even if all values are disabled (user can view and ESC to exit)
+    let Some(selection) =
+        ui::select_from_list_filtered(facet.prompt, &options, &selectable_indices)?
     else {
-        return Ok(()); // User cancelled
-    };
-    let selected_label = &labels[selection].0;
-
-    // Filter open items with selected label
-    let filtered: Vec<&Item> = open_items
-        .iter()
-        .filter(|item| item.labels().iter().any(|l| l == selected_label))
-        .collect();
-
-    if filtered.is_empty() {
-        println!("No items found.");
         return Ok(());
-    }
-
-    // Interactive: TUI selection for items
-    let Some(item_selection) = ui::select_item("Select an item to open", &filtered, config)? else {
-        return Ok(()); // User cancelled
     };
-    let item = filtered[item_selection];
-    ui::open_item_in_editor(item, config)?;
 
-    Ok(())
-}
-
-/// Lists all unique categories across items.
-fn execute_categories(filter: &ListOptions, config: &Config) -> Result<()> {
-    let item_filter = FilterCriteria::default();
-
-    // Load all items to get complete category vocabulary
-    let all_items = storage::load_all_items(config);
-    let all_category_counts = ui::count_by(&all_items, |item: &Item| {
-        item.path
-            .as_ref()
-            .and_then(|p| storage::derive_category(config, p))
-    });
-
-    if all_category_counts.is_empty() {
-        println!("No categories found.");
-        return Ok(());
-    }
-
-    // Count only open items per category (for display and selectability)
-    let open_items = collect_items(config, false, &item_filter);
-    let open_category_counts = ui::count_by(&open_items, |item: &Item| {
-        item.path
-            .as_ref()
-            .and_then(|p| storage::derive_category(config, p))
-    });
-
-    // Build category list: all categories with their open counts
-    let mut categories: Vec<(Option<String>, usize)> = all_category_counts
-        .keys()
-        .map(|category| {
-            let open_count = open_category_counts.get(category).copied().unwrap_or(0);
-            (category.clone(), open_count)
-        })
-        .collect();
-
-    // Sort by count (descending), then alphabetically (None/"Uncategorized" last)
-    categories.sort_by(|a, b| {
-        b.1.cmp(&a.1).then_with(|| match (&a.0, &b.0) {
-            (None, None) => std::cmp::Ordering::Equal,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (Some(a), Some(b)) => a.cmp(b),
-        })
-    });
-
-    // Check interactive mode
-    if !filter.interactive.should_run(config) {
-        // Non-interactive: print category names, one per line (skip uncategorized)
-        for (category, _) in &categories {
-            if let Some(name) = category {
-                println!("{name}");
-            }
-        }
-        return Ok(());
-    }
-
-    // Interactive selection - show all categories but only allow selecting ones with open items
-    let selectable_indices: Vec<usize> = categories
+    let selected_value = &values[selection].0;
+    let items: Vec<&Item> = open_items
         .iter()
-        .enumerate()
-        .filter(|(_, (_, count))| *count > 0)
-        .map(|(i, _)| i)
+        .filter(|item| (facet.values)(item, config).contains(selected_value))
         .collect();
 
-    // Build display options
-    let options: Vec<String> = categories
-        .iter()
-        .map(|(cat, count)| {
-            let name = cat.as_deref().unwrap_or("Uncategorized");
-            format!("{name} ({count})")
-        })
-        .collect();
-
-    // Show TUI even if all items are disabled (user can view and ESC to exit)
-    let Some(selection) = ui::select_from_list_filtered(
-        "Select a category to filter by",
-        &options,
-        &selectable_indices,
-    )?
-    else {
-        return Ok(()); // User cancelled
-    };
-    let selected_category = &categories[selection].0;
-
-    // Filter open items in selected category
-    let filtered: Vec<&Item> = open_items
-        .iter()
-        .filter(|item| {
-            let cat = item
-                .path
-                .as_ref()
-                .and_then(|p| storage::derive_category(config, p));
-            cat == *selected_category
-        })
-        .collect();
-
-    if filtered.is_empty() {
-        println!("No items found.");
-        return Ok(());
+    if let Some(selection) = ui::select_item("Select an item to open", &items, config, true)? {
+        ui::open_item_in_editor(items[selection], config)?;
     }
-
-    // Interactive: TUI selection for items
-    let Some(item_selection) = ui::select_item("Select an item to open", &filtered, config)? else {
-        return Ok(()); // User cancelled
-    };
-    let item = filtered[item_selection];
-    ui::open_item_in_editor(item, config)?;
-
     Ok(())
 }
 
 /// Lists attachments for a specific item.
-fn execute_attachments(filter: &ListOptions, config: &Config) -> Result<()> {
-    let item_ref = storage::ItemRef::from_options(filter.id.clone(), filter.file.clone())?;
+fn execute_attachments(options: ListOptions, config: &Config) -> Result<()> {
+    let LoadedItem { item, .. } =
+        ItemRef::from_options(options.id, options.file)?.resolve(config)?;
 
-    // Find and load the item
-    let storage::LoadedItem { item, .. } = item_ref.resolve(config)?;
-
-    let attachments = item.attachments();
-
-    if attachments.is_empty() {
+    if item.attachments().is_empty() {
         println!("No attachments.");
         return Ok(());
     }
 
-    // Print attachments one per line
-    for attachment in attachments {
-        println!("{attachment}");
-    }
-
-    Ok(())
+    ui::print_lines(item.attachments())
 }
 
 /// Shows metadata/frontmatter for a specific item.
-fn execute_meta(filter: &ListOptions, config: &Config) -> Result<()> {
-    let item_ref = storage::ItemRef::from_options(filter.id.clone(), filter.file.clone())?;
+fn execute_meta(options: ListOptions, config: &Config) -> Result<()> {
+    let LoadedItem { path, item } =
+        ItemRef::from_options(options.id, options.file)?.resolve(config)?;
 
-    // Find and load the item
-    let storage::LoadedItem { path, item } = item_ref.resolve(config)?;
-
-    // Print frontmatter fields
-    println!("id: {}", item.id());
-    println!("title: {}", item.title());
-    println!("author: {}", item.author());
-    println!("created_at: {}", item.created_at());
-    println!("status: {}", item.status());
-
-    let labels = item.labels();
-    if !labels.is_empty() {
-        println!("labels: {}", labels.join(", "));
+    let mut lines = vec![
+        format!("id: {}", item.id()),
+        format!("title: {}", item.title()),
+        format!("author: {}", item.author()),
+        format!("created_at: {}", item.created_at()),
+        format!("status: {}", item.status()),
+    ];
+    if !item.labels().is_empty() {
+        lines.push(format!("labels: {}", item.labels().join(", ")));
     }
-
-    // Derive category from path
     if let Some(category) = storage::derive_category(config, &path) {
-        println!("category: {category}");
+        lines.push(format!("category: {category}"));
+    }
+    if !item.attachments().is_empty() {
+        lines.push("attachments:".to_string());
+        lines.extend(item.attachments().iter().map(|a| format!("  - {a}")));
     }
 
-    let attachments = item.attachments();
-    if !attachments.is_empty() {
-        println!("attachments:");
-        for attachment in attachments {
-            println!("  - {attachment}");
-        }
-    }
-
-    Ok(())
+    ui::print_lines(lines)
 }
 
 /// Lists all templates.
-fn execute_templates(filter: &ListOptions, config: &Config) -> Result<()> {
-    // Collect all templates
-    let mut templates: Vec<Item> = storage::walk_templates(config)
-        .filter_map(|path| Item::load(&path).ok())
-        .collect();
+fn execute_templates(options: &ListOptions, config: &Config) -> Result<()> {
+    let mut templates = storage::load_items(storage::walk_templates(config));
+    retain_matching(&mut templates, config, &options.criteria());
 
     if templates.is_empty() {
         println!("No templates found.");
         return Ok(());
     }
+    sort_items(&mut templates, options.sort);
 
-    // Sort templates by ID (default)
-    sort_items(&mut templates, filter.sort);
-
-    // Check interactive mode
-    if !filter.interactive.should_run(config) {
-        // Non-interactive: print file paths
-        for template in &templates {
-            if let Some(ref path) = template.path {
-                println!("{}", config.relative_path(path).display());
-            }
-        }
-        return Ok(());
+    if !options.interactive.should_run(config) {
+        return ui::print_paths(&templates, config);
     }
 
-    // Interactive: show selection with tabular layout matching item list
-    let header = format!(
-        "{:<15}  {:<40}  {:<20}  {}",
-        "ID", "Title", "Labels", "Category"
-    );
-
-    let options: Vec<String> = templates
-        .iter()
-        .map(|t| {
-            let labels_str = ui::truncate(&t.labels().join(", "), 20);
-            let title_truncated = ui::truncate(t.title(), 40);
-            let category = t
-                .path
-                .as_ref()
-                .and_then(|p| storage::derive_category(config, p))
-                .unwrap_or_default();
-
-            format!(
-                "{:<15}  {}  {}  {}",
-                t.id(),
-                ui::pad_to_width(&title_truncated, 40),
-                ui::pad_to_width(&labels_str, 20),
-                category
-            )
-        })
-        .collect();
-
-    let Some(selection) = ui::select_from_list_with_header("Select a template", &header, &options)?
-    else {
-        return Ok(()); // User cancelled
-    };
-
-    // Open selected template in editor
-    let template = &templates[selection];
-    ui::open_item_in_editor(template, config)?;
-
+    if let Some(selection) = ui::select_item("Select a template", &templates, config, false)? {
+        ui::open_item_in_editor(&templates[selection], config)?;
+    }
     Ok(())
 }

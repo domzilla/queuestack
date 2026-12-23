@@ -7,16 +7,18 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
+// Every test file includes this module, but only uses a part of it
+#![allow(dead_code)]
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
+use assert_cmd::Command;
+use queuestack::{commands::InteractiveArgs, set_home_override};
 use tempfile::TempDir;
-
-// Re-export from library - this is the mechanism for test isolation
-use queuestack::set_home_override;
 
 /// Global lock to ensure tests run sequentially.
 /// This prevents races when tests change the current directory.
@@ -32,7 +34,6 @@ pub struct TestEnv {
     /// Original current directory to restore on drop
     original_cwd: PathBuf,
     /// Guard for the test lock
-    #[allow(dead_code)]
     test_guard: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -218,14 +219,31 @@ impl Drop for TestEnv {
 // Test Setup Helpers
 // =============================================================================
 
+/// Interactive flags as given by `--no-interactive`.
+pub const NO_INTERACTIVE: InteractiveArgs = InteractiveArgs {
+    interactive: false,
+    no_interactive: true,
+};
+
+/// Creates a command that runs the binary in the test environment.
+pub fn qs_cmd(env: &TestEnv) -> Command {
+    let mut cmd = Command::new(assert_cmd::cargo::cargo_bin!("qs"));
+    cmd.current_dir(env.project_dir.path());
+    cmd.env("HOME", env.home_dir.path());
+    // Set by git in the pre-commit hook, where they refer to the repo of queuestack itself
+    for variable in ["GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE"] {
+        cmd.env_remove(variable);
+    }
+    cmd
+}
+
+/// Runs the binary and returns what it prints. Fails if it doesn't succeed.
+pub fn qs_stdout(env: &TestEnv, args: &[&str]) -> String {
+    let output = qs_cmd(env).args(args).assert().success();
+    String::from_utf8(output.get_output().stdout.clone()).unwrap()
+}
+
 /// Creates a fully initialized test environment with default global config.
-///
-/// Equivalent to:
-/// ```
-/// let env = TestEnv::new();
-/// env.write_global_config(&GlobalConfigBuilder::new().build());
-/// queuestack::commands::init().expect("init should succeed");
-/// ```
 pub fn setup_test_env() -> TestEnv {
     let env = TestEnv::new();
     env.write_global_config(&GlobalConfigBuilder::new().build());
@@ -281,6 +299,7 @@ pub struct GlobalConfigBuilder {
     id_pattern: String,
     stack_dir: Option<String>,
     archive_dir: Option<String>,
+    template_dir: Option<String>,
 }
 
 impl Default for GlobalConfigBuilder {
@@ -293,6 +312,7 @@ impl Default for GlobalConfigBuilder {
             id_pattern: "%y%m%d-%T%RRR".to_string(),
             stack_dir: None,
             archive_dir: None,
+            template_dir: None,
         }
     }
 }
@@ -337,6 +357,11 @@ impl GlobalConfigBuilder {
         self
     }
 
+    pub fn template_dir(mut self, dir: impl Into<String>) -> Self {
+        self.template_dir = Some(dir.into());
+        self
+    }
+
     pub fn build(&self) -> String {
         let mut lines = ConfigLines::new();
         lines.add_string("user_name", self.user_name.as_deref());
@@ -346,6 +371,7 @@ impl GlobalConfigBuilder {
         lines.add_string("id_pattern", Some(&self.id_pattern));
         lines.add_string("stack_dir", self.stack_dir.as_deref());
         lines.add_string("archive_dir", self.archive_dir.as_deref());
+        lines.add_string("template_dir", self.template_dir.as_deref());
         lines.build()
     }
 }
@@ -361,6 +387,7 @@ pub struct ProjectConfigBuilder {
     id_pattern: Option<String>,
     stack_dir: Option<String>,
     archive_dir: Option<String>,
+    template_dir: Option<String>,
 }
 
 impl Default for ProjectConfigBuilder {
@@ -373,6 +400,7 @@ impl Default for ProjectConfigBuilder {
             id_pattern: None,
             stack_dir: Some("queuestack".to_string()),
             archive_dir: Some("archive".to_string()),
+            template_dir: None,
         }
     }
 }
@@ -387,19 +415,16 @@ impl ProjectConfigBuilder {
         self
     }
 
-    #[allow(dead_code)]
     pub fn use_git_user(mut self, use_git: bool) -> Self {
         self.use_git_user = Some(use_git);
         self
     }
 
-    #[allow(dead_code)]
     pub fn editor(mut self, editor: impl Into<String>) -> Self {
         self.editor = Some(editor.into());
         self
     }
 
-    #[allow(dead_code)]
     pub fn interactive(mut self, interactive: bool) -> Self {
         self.interactive = Some(interactive);
         self
@@ -420,6 +445,11 @@ impl ProjectConfigBuilder {
         self
     }
 
+    pub fn template_dir(mut self, dir: impl Into<String>) -> Self {
+        self.template_dir = Some(dir.into());
+        self
+    }
+
     pub fn build(&self) -> String {
         let mut lines = ConfigLines::new();
         lines.add_string("user_name", self.user_name.as_deref());
@@ -429,6 +459,7 @@ impl ProjectConfigBuilder {
         lines.add_string("id_pattern", self.id_pattern.as_deref());
         lines.add_string("stack_dir", self.stack_dir.as_deref());
         lines.add_string("archive_dir", self.archive_dir.as_deref());
+        lines.add_string("template_dir", self.template_dir.as_deref());
         lines.build()
     }
 }
@@ -499,24 +530,51 @@ pub fn create_test_item(
     labels: &[&str],
     category: Option<&str>,
 ) -> PathBuf {
+    let content = make_item_content(id, title, status, labels, category, None);
+    write_test_item(&env.stack_path(), id, title, category, &content)
+}
+
+/// Creates a closed item file directly in the archive.
+pub fn create_archived_item(
+    env: &TestEnv,
+    id: &str,
+    title: &str,
+    labels: &[&str],
+    category: Option<&str>,
+) -> PathBuf {
+    let content = make_item_content(id, title, "closed", labels, category, None);
+    write_test_item(&env.archive_path(), id, title, category, &content)
+}
+
+/// Creates a template file directly in the test environment.
+pub fn create_test_template(
+    env: &TestEnv,
+    id: &str,
+    title: &str,
+    labels: &[&str],
+    category: Option<&str>,
+) -> PathBuf {
+    let content = make_item_content(id, title, "template", labels, category, None);
+    write_test_item(&env.template_path(), id, title, category, &content)
+}
+
+/// Writes an item file and returns its path.
+fn write_test_item(
+    root: &Path,
+    id: &str,
+    title: &str,
+    category: Option<&str>,
+    content: &str,
+) -> PathBuf {
     let slug = title
         .to_lowercase()
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
         .collect::<String>();
-
-    let filename = format!("{}-{}.md", id, slug);
-    let content = make_item_content(id, title, status, labels, category, None);
-
-    let dir = if let Some(cat) = category {
-        env.stack_path().join(cat)
-    } else {
-        env.stack_path()
-    };
-
+    let dir = category.map_or_else(|| root.to_path_buf(), |cat| root.join(cat));
     fs::create_dir_all(&dir).expect("Failed to create directory");
 
-    let path = dir.join(filename);
+    let path = dir.join(format!("{id}-{slug}.md"));
     fs::write(&path, content).expect("Failed to write item file");
     path
 }
@@ -534,7 +592,7 @@ impl TestEnv {
     }
 
     /// Returns the attachment directory path for an item file.
-    fn attachment_dir_for_item(item_path: &Path) -> PathBuf {
+    pub fn attachment_dir_for_item(item_path: &Path) -> PathBuf {
         let stem = item_path.file_stem().unwrap_or_default();
         item_path.with_file_name(format!("{}.attachments", stem.to_string_lossy()))
     }
@@ -577,13 +635,6 @@ impl TestEnv {
             .unwrap_or_default()
     }
 
-    /// Checks if an attachment file exists in the item's attachment directory.
-    #[allow(dead_code)]
-    pub fn attachment_exists(&self, item_path: &Path, attachment_name: &str) -> bool {
-        let attachment_dir = Self::attachment_dir_for_item(item_path);
-        attachment_dir.join(attachment_name).exists()
-    }
-
     /// Lists attachment files in the archive directory for an item ID.
     pub fn list_archive_attachment_files(&self, item_id: &str) -> Vec<PathBuf> {
         // Find the item in archive
@@ -613,26 +664,8 @@ pub fn create_test_item_with_attachments(
     attachments: &[&str],
     category: Option<&str>,
 ) -> PathBuf {
-    let slug = title
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect::<String>();
-
-    let filename = format!("{}-{}.md", id, slug);
     let content = make_item_content(id, title, status, &[], category, Some(attachments));
-
-    let dir = if let Some(cat) = category {
-        env.stack_path().join(cat)
-    } else {
-        env.stack_path()
-    };
-
-    fs::create_dir_all(&dir).expect("Failed to create directory");
-
-    // Create the item file
-    let item_path = dir.join(&filename);
-    fs::write(&item_path, content).expect("Failed to write item file");
+    let item_path = write_test_item(&env.stack_path(), id, title, category, &content);
 
     // Create the attachment directory and files
     let file_attachments: Vec<_> = attachments
@@ -641,8 +674,7 @@ pub fn create_test_item_with_attachments(
         .collect();
 
     if !file_attachments.is_empty() {
-        let stem = filename.strip_suffix(".md").unwrap_or(&filename);
-        let attachment_dir = dir.join(format!("{stem}.attachments"));
+        let attachment_dir = item_path.with_extension("attachments");
         fs::create_dir_all(&attachment_dir).expect("Failed to create attachment directory");
 
         for attachment in file_attachments {

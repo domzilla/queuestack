@@ -21,7 +21,10 @@ use crate::config::Config;
 ///
 /// The editor is only launched if stdout is a terminal.
 pub fn open(path: &Path, config: &Config) -> Result<()> {
-    // Skip if not running in a terminal
+    launch(path, config).context("Failed to open editor")
+}
+
+fn launch(path: &Path, config: &Config) -> Result<()> {
     if !std::io::stdout().is_terminal() {
         return Ok(());
     }

@@ -1,489 +1,215 @@
 //! # List Command Tests
 //!
-//! Tests for the `qs list` command.
+//! Tests for filtering and sorting in the `qs list` command. The output formats of its modes are
+//! covered in `output_format.rs`.
 //!
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
 mod common;
 
-use common::{create_test_item, GlobalConfigBuilder, TestEnv};
-use queuestack::commands::{self, InteractiveArgs, ListMode, ListOptions, SortBy, StatusFilter};
+use common::{
+    create_archived_item, create_test_item, create_test_template, qs_cmd, qs_stdout,
+    setup_test_env, GlobalConfigBuilder, TestEnv,
+};
 
-#[test]
-fn test_list_empty_project() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::All,
-        labels: Vec::new(),
-        author: None,
-        category: None,
-        sort: SortBy::Id,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    // Should not error even if empty
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "list should succeed even if empty");
+/// Creates an item with a certain author and creation date
+fn create_item_by(env: &TestEnv, id: &str, author: &str, created_at: &str) {
+    let path = create_test_item(env, id, "Task", "open", &[], None);
+    let content = env
+        .read_item(&path)
+        .replace("Test User", author)
+        .replace("2026-01-09T12:00:00Z", created_at);
+    std::fs::write(path, content).unwrap();
 }
 
 #[test]
-fn test_list_shows_open_items() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+fn test_list_filter_by_status() {
+    let env = setup_test_env();
+    create_test_item(&env, "260101-AAA", "Open", "open", &[], None);
+    create_archived_item(&env, "260102-BBB", "Closed", &[], None);
 
-    // Create test items
-    create_test_item(&env, "260101-AAA", "First Task", "open", &[], None);
-    create_test_item(&env, "260102-BBB", "Second Task", "open", &[], None);
-    create_test_item(&env, "260103-CCC", "Closed Task", "closed", &[], None);
-
-    // Move closed task to archive
-    let archive = env.archive_path();
-    std::fs::rename(
-        env.stack_path().join("260103-CCC-closed-task.md"),
-        archive.join("260103-CCC-closed-task.md"),
-    )
-    .expect("move to archive");
-
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::Open,
-        labels: Vec::new(),
-        author: None,
-        category: None,
-        sort: SortBy::Id,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    // Should succeed (output goes to stdout)
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "list should succeed");
+    let open = "queuestack/260101-AAA-open.md\n";
+    let closed = "queuestack/.archive/260102-BBB-closed.md\n";
+    assert_eq!(qs_stdout(&env, &["list", "--no-interactive"]), open);
+    assert_eq!(
+        qs_stdout(&env, &["list", "--no-interactive", "--open"]),
+        open
+    );
+    assert_eq!(
+        qs_stdout(&env, &["list", "--no-interactive", "--closed"]),
+        closed
+    );
+    qs_cmd(&env)
+        .args(["list", "--open", "--closed"])
+        .assert()
+        .code(2);
 }
 
 #[test]
 fn test_list_filter_by_label() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
+    create_test_item(&env, "260101-AAA", "A", "open", &["bug"], None);
+    create_test_item(&env, "260102-BBB", "B", "open", &["my-label"], None);
+    create_test_item(&env, "260103-CCC", "C", "open", &["feature"], None);
 
-    create_test_item(&env, "260101-AAA", "Bug Task", "open", &["bug"], None);
-    create_test_item(
-        &env,
-        "260102-BBB",
-        "Feature Task",
-        "open",
-        &["feature"],
-        None,
+    let list = |labels: &[&str]| {
+        qs_stdout(
+            &env,
+            &[&["list", "--no-interactive", "--label"], labels].concat(),
+        )
+    };
+    assert_eq!(list(&["BUG"]), "queuestack/260101-AAA-a.md\n");
+    assert_eq!(
+        list(&["bug", "my label"]),
+        "queuestack/260101-AAA-a.md\nqueuestack/260102-BBB-b.md\n"
     );
-
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::All,
-        labels: vec!["bug".to_string()],
-        author: None,
-        category: None,
-        sort: SortBy::Id,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "list with label filter should succeed");
+    assert_eq!(list(&["nonexistent"]), "No items found.\n");
 }
 
 #[test]
-fn test_list_sort_by_title() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+fn test_list_filter_by_category() {
+    let env = setup_test_env();
+    create_test_item(&env, "260101-AAA", "A", "open", &[], Some("my-bugs"));
+    create_test_item(&env, "260102-BBB", "B", "open", &[], None);
 
-    create_test_item(&env, "260101-AAA", "Zebra Task", "open", &[], None);
-    create_test_item(&env, "260102-BBB", "Alpha Task", "open", &[], None);
-
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::All,
-        labels: Vec::new(),
-        author: None,
-        category: None,
-        sort: SortBy::Title,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "list with sort should succeed");
-}
-
-#[test]
-fn test_list_shows_closed_items() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    create_test_item(&env, "260101-AAA", "Open Task", "open", &[], None);
-    create_test_item(&env, "260102-BBB", "Closed Task", "closed", &[], None);
-
-    // Move closed task to archive
-    std::fs::rename(
-        env.stack_path().join("260102-BBB-closed-task.md"),
-        env.archive_path().join("260102-BBB-closed-task.md"),
-    )
-    .expect("move to archive");
-
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::Closed,
-        labels: Vec::new(),
-        author: None,
-        category: None,
-        sort: SortBy::Id,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "list --closed should succeed");
+    let list = |category| qs_stdout(&env, &["list", "--no-interactive", "--category", category]);
+    assert_eq!(list("My Bugs"), "queuestack/my-bugs/260101-AAA-a.md\n");
+    assert_eq!(list("uncategorized"), "queuestack/260102-BBB-b.md\n");
 }
 
 #[test]
 fn test_list_filter_by_author() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
+    create_item_by(&env, "260101-AAA", "Jane Doe", "2026-01-01T00:00:00Z");
+    create_item_by(&env, "260102-BBB", "John", "2026-01-02T00:00:00Z");
 
-    create_test_item(&env, "260101-AAA", "Task by Test User", "open", &[], None);
-
-    // Author filter uses exact match (case-insensitive)
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::All,
-        labels: Vec::new(),
-        author: Some("Test User".to_string()),
-        category: None,
-        sort: SortBy::Id,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "list with author filter should succeed");
-}
-
-#[test]
-fn test_list_sort_by_date() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    create_test_item(&env, "260101-AAA", "First Task", "open", &[], None);
-    create_test_item(&env, "260102-BBB", "Second Task", "open", &[], None);
-
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::All,
-        labels: Vec::new(),
-        author: None,
-        category: None,
-        sort: SortBy::Date,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "list with date sort should succeed");
+    assert_eq!(
+        qs_stdout(&env, &["list", "--no-interactive", "--author", "jane"]),
+        "queuestack/260101-AAA-task.md\n"
+    );
 }
 
 #[test]
 fn test_list_combined_filters() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
+    create_test_item(&env, "260101-AAA", "A", "open", &["bug"], Some("ui"));
+    create_test_item(&env, "260102-BBB", "B", "open", &["bug"], None);
+    create_test_item(&env, "260103-CCC", "C", "open", &["feature"], Some("ui"));
 
-    create_test_item(&env, "260101-AAA", "Bug One", "open", &["bug"], None);
-    create_test_item(
-        &env,
-        "260102-BBB",
-        "Bug Two",
-        "open",
-        &["bug", "urgent"],
-        None,
+    assert_eq!(
+        qs_stdout(
+            &env,
+            &[
+                "list",
+                "--no-interactive",
+                "--label",
+                "bug",
+                "--category",
+                "ui"
+            ]
+        ),
+        "queuestack/ui/260101-AAA-a.md\n"
     );
-    create_test_item(&env, "260103-CCC", "Feature", "open", &["feature"], None);
-
-    // Author filter uses exact match (case-insensitive)
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::Open,
-        labels: vec!["bug".to_string()],
-        author: Some("Test User".to_string()),
-        category: None,
-        sort: SortBy::Title,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "list with combined filters should succeed");
 }
 
 #[test]
-fn test_list_open_and_closed_flags_together() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
+fn test_list_sort() {
+    let env = setup_test_env();
+    create_item_by(&env, "260101-AAA", "Me", "2026-01-02T00:00:00Z");
+    create_item_by(&env, "260102-BBB", "Me", "2026-01-03T00:00:00Z");
+    create_item_by(&env, "260103-CCC", "Me", "2026-01-01T00:00:00Z");
 
-    create_test_item(&env, "260101-AAA", "Open Task", "open", &[], None);
-    create_test_item(&env, "260102-BBB", "Closed Task", "closed", &[], None);
-    std::fs::rename(
-        env.stack_path().join("260102-BBB-closed-task.md"),
-        env.archive_path().join("260102-BBB-closed-task.md"),
-    )
-    .expect("move to archive");
-
-    // Both flags true - should show all items
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::All,
-        labels: Vec::new(),
-        author: None,
-        category: None,
-        sort: SortBy::Id,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
+    let ids = |sort| {
+        let stdout = qs_stdout(&env, &["list", "--no-interactive", "--sort", sort]);
+        let lines = stdout.lines();
+        lines
+            .map(|line| line["queuestack/260101-".len()..][..3].to_string())
+            .collect::<Vec<_>>()
     };
+    assert_eq!(ids("id"), ["AAA", "BBB", "CCC"]);
+    assert_eq!(ids("date"), ["BBB", "AAA", "CCC"]);
+}
 
-    let result = commands::list(&filter);
-    assert!(
-        result.is_ok(),
-        "list with both --open and --closed should succeed"
+#[test]
+fn test_list_sort_by_title() {
+    let env = setup_test_env();
+    create_test_item(&env, "260101-AAA", "zebra", "open", &[], None);
+    create_test_item(&env, "260102-BBB", "Apple", "open", &[], None);
+    create_test_item(&env, "260103-CCC", "mango", "open", &[], None);
+
+    assert_eq!(
+        qs_stdout(&env, &["list", "--no-interactive", "--sort", "title"]),
+        "queuestack/260102-BBB-apple.md\nqueuestack/260103-CCC-mango.md\nqueuestack/260101-AAA-zebra.md\n"
     );
+}
+
+#[test]
+fn test_list_templates_applies_filters() {
+    let env = setup_test_env();
+    create_test_template(&env, "260101-AAA", "Bug", &["bug"], Some("ui"));
+    create_test_template(&env, "260102-BBB", "Feature", &["feature"], None);
+
+    assert_eq!(
+        qs_stdout(&env, &["list", "--templates", "--label", "bug"]),
+        "queuestack/.templates/ui/260101-AAA-bug.md\n"
+    );
+    assert_eq!(
+        qs_stdout(&env, &["list", "--templates", "--category", "bugs"]),
+        "No templates found.\n"
+    );
+}
+
+/// The reader may only want the first lines
+#[test]
+fn test_list_with_closed_output() {
+    let env = setup_test_env();
+    create_test_item(&env, "260101-AAA", "A", "open", &[], None);
+
+    for args in [
+        &["list", "--no-interactive"][..],
+        &["list", "--meta", "--id", "260101-AAA"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("qs"))
+            .args(args)
+            .current_dir(env.project_path())
+            .env("HOME", env.home_dir.path())
+            .stdout(writer)
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+    }
+}
+
+/// Items in a project whose own path looks like an attachment directory are items nevertheless
+#[test]
+fn test_list_in_directory_named_like_attachments() {
+    let env = TestEnv::new();
+    env.write_global_config(&GlobalConfigBuilder::new().build());
+    let project = env.project_path().join("mail.attachments");
+    std::fs::create_dir_all(project.join("queuestack")).unwrap();
+    std::fs::write(project.join(".queuestack"), "").unwrap();
+
+    let list = |args: &[&str]| {
+        let assert = qs_cmd(&env).current_dir(&project).args(args).assert();
+        String::from_utf8(assert.success().get_output().stdout.clone()).unwrap()
+    };
+    let path = list(&["new", "Task", "--no-interactive"]);
+    assert_eq!(list(&["list", "--no-interactive"]), path);
 }
 
 #[test]
 fn test_list_without_init() {
     let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    // Don't call init
+    env.write_global_config(&GlobalConfigBuilder::new().build());
+    create_test_item(&env, "260101-AAA", "A", "open", &["bug"], Some("bugs"));
 
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::All,
-        labels: Vec::new(),
-        author: None,
-        category: None,
-        sort: SortBy::Id,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    let result = commands::list(&filter);
-    assert!(result.is_err(), "list without init should fail");
-}
-
-#[test]
-fn test_list_author_case_insensitive() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
-
-    // Author filter uses exact match but is case-insensitive
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::All,
-        labels: Vec::new(),
-        author: Some("TEST USER".to_string()), // uppercase of "Test User"
-        category: None,
-        sort: SortBy::Id,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "author case-insensitive match should work");
-}
-
-#[test]
-fn test_list_nonexistent_label_filter() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-    commands::init().expect("init should succeed");
-
-    create_test_item(&env, "260101-AAA", "Task", "open", &["bug"], None);
-
-    let filter = ListOptions {
-        mode: ListMode::Items,
-        status: StatusFilter::All,
-        labels: vec!["nonexistent-label".to_string()],
-        author: None,
-        category: None,
-        sort: SortBy::Id,
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        id: None,
-        file: None,
-    };
-
-    // Should succeed but return empty list
-    let result = commands::list(&filter);
-    assert!(result.is_ok(), "list with no matching label should succeed");
-}
-
-#[test]
-fn test_list_interactive_combinations() {
-    // Test with interactive=true, no_interactive=true (override)
-    {
-        let env = TestEnv::new();
-        env.write_global_config(&GlobalConfigBuilder::new().interactive(true).build());
-        commands::init().expect("init should succeed");
-        create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
-
-        let filter = ListOptions {
-            mode: ListMode::Items,
-            status: StatusFilter::All,
-            labels: Vec::new(),
-            author: None,
-            category: None,
-            sort: SortBy::Id,
-            interactive: InteractiveArgs {
-                interactive: false,
-                no_interactive: true,
-            }, // Override interactive
-            id: None,
-            file: None,
-        };
-
-        commands::list(&filter).expect("list should succeed");
-    }
-
-    // Test with interactive=true, no_interactive=false (would show interactive selector if terminal)
-    {
-        let env = TestEnv::new();
-        env.write_global_config(&GlobalConfigBuilder::new().interactive(true).build());
-        commands::init().expect("init should succeed");
-        create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
-
-        let filter = ListOptions {
-            mode: ListMode::Items,
-            status: StatusFilter::All,
-            labels: Vec::new(),
-            author: None,
-            category: None,
-            sort: SortBy::Id,
-            interactive: InteractiveArgs {
-                interactive: false,
-                no_interactive: false,
-            }, // Would show selector if in terminal
-            id: None,
-            file: None,
-        };
-
-        // Works because we're not in a terminal, so interactive selection is skipped
-        commands::list(&filter).expect("list should succeed");
-    }
-
-    // Test with interactive=false, no_interactive=false (never shows selector)
-    {
-        let env = TestEnv::new();
-        env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-        commands::init().expect("init should succeed");
-        create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
-
-        let filter = ListOptions {
-            mode: ListMode::Items,
-            status: StatusFilter::All,
-            labels: Vec::new(),
-            author: None,
-            category: None,
-            sort: SortBy::Id,
-            interactive: InteractiveArgs {
-                interactive: false,
-                no_interactive: false,
-            },
-            id: None,
-            file: None,
-        };
-
-        commands::list(&filter).expect("list should succeed");
-    }
-
-    // Test with interactive=false, no_interactive=true (definitely no selector)
-    {
-        let env = TestEnv::new();
-        env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-        commands::init().expect("init should succeed");
-        create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
-
-        let filter = ListOptions {
-            mode: ListMode::Items,
-            status: StatusFilter::All,
-            labels: Vec::new(),
-            author: None,
-            category: None,
-            sort: SortBy::Id,
-            interactive: InteractiveArgs {
-                interactive: false,
-                no_interactive: true,
-            },
-            id: None,
-            file: None,
-        };
-
-        commands::list(&filter).expect("list should succeed");
+    for mode in [&[][..], &["--labels"], &["--categories"], &["--templates"]] {
+        let args = [&["list", "--no-interactive"], mode].concat();
+        qs_cmd(&env).args(args).assert().code(1).stdout("");
     }
 }

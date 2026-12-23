@@ -7,26 +7,23 @@
 
 mod common;
 
-use common::{GlobalConfigBuilder, ProjectConfigBuilder, TestEnv};
-use queuestack::commands::{self, InteractiveArgs, NewArgs};
+use common::{
+    create_test_template, qs_cmd, setup_test_env, GlobalConfigBuilder, ProjectConfigBuilder,
+    TestEnv, NO_INTERACTIVE,
+};
+use queuestack::{
+    commands::{self, NewArgs},
+    Item,
+};
 
 #[test]
 fn test_new_creates_item() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("Test Item".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -45,21 +42,13 @@ fn test_new_creates_item() {
 
 #[test]
 fn test_new_with_labels() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("Bug Report".to_string()),
         labels: vec!["bug".to_string(), "urgent".to_string()],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -72,21 +61,13 @@ fn test_new_with_labels() {
 
 #[test]
 fn test_new_with_category() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("Bug in Login".to_string()),
-        labels: vec![],
         category: Some("bugs".to_string()),
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -103,23 +84,20 @@ fn test_new_uses_custom_id_pattern() {
 
     let args = NewArgs {
         title: Some("Custom ID Item".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
 
     let files = env.list_stack_files();
-    let filename = files[0].file_name().unwrap().to_str().unwrap();
-    // Pattern %y%j-%RR produces 8 characters: YYJJJ-RR
-    assert!(filename.len() > 8, "Filename should include ID and slug");
+    let item = Item::load(&files[0]).unwrap();
+    let (day, random) = item.id().split_once('-').unwrap();
+    assert_eq!((day.len(), random.len()), (5, 2));
+    assert_eq!(
+        files[0].file_name().unwrap().to_str().unwrap(),
+        format!("{day}-{random}-custom-id-item.md")
+    );
 }
 
 #[test]
@@ -136,15 +114,8 @@ fn test_new_project_id_pattern_overrides_global() {
 
     let args = NewArgs {
         title: Some("Project Pattern".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -159,21 +130,14 @@ fn test_new_project_id_pattern_overrides_global() {
 
 #[test]
 fn test_new_with_labels_and_category() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("Critical Bug".to_string()),
         labels: vec!["bug".to_string(), "urgent".to_string(), "p0".to_string()],
         category: Some("bugs".to_string()),
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -190,9 +154,7 @@ fn test_new_with_labels_and_category() {
 
 #[test]
 fn test_new_with_attachments() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     // Create test files
     let file1 = env.create_test_file("screenshot.png", "fake png");
@@ -201,18 +163,13 @@ fn test_new_with_attachments() {
     let args = NewArgs {
         title: Some("Bug with attachments".to_string()),
         labels: vec!["bug".to_string()],
-        category: None,
         attachments: vec![
             file1.to_string_lossy().to_string(),
             file2.to_string_lossy().to_string(),
             "https://github.com/issue/42".to_string(),
         ],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -261,21 +218,12 @@ fn test_new_with_attachments() {
 
 #[test]
 fn test_new_with_empty_labels() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("No Labels".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -288,33 +236,19 @@ fn test_new_with_empty_labels() {
         content.contains("title: No Labels"),
         "Should have correct title"
     );
-    // Empty labels are omitted from serialization (skip_serializing_if = "Vec::is_empty")
-    // so there should be no "labels:" section with list items
-    assert!(
-        !content.contains("labels:\n  - "),
-        "Should not have label list entries"
-    );
+    assert!(!content.contains("labels:"), "Should omit empty labels");
 }
 
 #[test]
 fn test_new_multiple_items_unique_ids() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     // Create multiple items rapidly
     for i in 0..5 {
         let args = NewArgs {
             title: Some(format!("Task {i}")),
-            labels: vec![],
-            category: None,
-            attachments: vec![],
-            interactive: InteractiveArgs {
-                interactive: false,
-                no_interactive: true,
-            },
-            as_template: false,
-            from_template: None,
+            interactive: NO_INTERACTIVE,
+            ..NewArgs::default()
         };
         commands::new(args).expect("new should succeed");
     }
@@ -343,21 +277,13 @@ fn test_new_multiple_items_unique_ids() {
 
 #[test]
 fn test_new_category_with_slash_normalized() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("Nested Task".to_string()),
-        labels: vec![],
         category: Some("level1/level2".to_string()), // slash normalized to hyphen
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -372,21 +298,14 @@ fn test_new_category_with_slash_normalized() {
 
 #[test]
 fn test_new_normalizes_spaces_in_labels_and_category() {
-    let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().build());
-    commands::init().expect("init should succeed");
+    let env = setup_test_env();
 
     let args = NewArgs {
         title: Some("Test Item".to_string()),
         labels: vec!["my label".to_string(), "another one".to_string()],
         category: Some("my category".to_string()),
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     commands::new(args).expect("new should succeed");
@@ -425,17 +344,72 @@ fn test_new_without_init() {
 
     let args = NewArgs {
         title: Some("Task".to_string()),
-        labels: vec![],
-        category: None,
-        attachments: vec![],
-        interactive: InteractiveArgs {
-            interactive: false,
-            no_interactive: true,
-        },
-        as_template: false,
-        from_template: None,
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
     };
 
     let result = commands::new(args);
     assert!(result.is_err(), "new without init should fail");
+}
+
+/// Without a random part, the same title results in the same filename
+#[test]
+fn test_new_does_not_overwrite() {
+    let env = TestEnv::new();
+    env.write_global_config(&GlobalConfigBuilder::new().id_pattern("%y%m%d").build());
+    commands::init().unwrap();
+    let args = || NewArgs {
+        title: Some("Task".to_string()),
+        interactive: NO_INTERACTIVE,
+        ..NewArgs::default()
+    };
+
+    commands::new(args()).unwrap();
+    let path = &env.list_stack_files()[0];
+    let content = env.read_item(path) + "Notes";
+    std::fs::write(path, &content).unwrap();
+
+    assert!(commands::new(args()).is_err());
+    assert_eq!(env.read_item(path), content);
+}
+
+#[test]
+fn test_new_rejects_blank_values() {
+    let env = setup_test_env();
+    create_test_template(&env, "260101-AAA", "Template", &[], None);
+
+    for args in [
+        &["Task", "--label", ""][..],
+        &["Task", "--category", " "],
+        &["Task", "--from-template", "Template", "--label", ""],
+        &["Task", "--from-template", "Template", "--category", ""],
+        &["Task", "--from-template", ""],
+    ] {
+        let mut cmd = qs_cmd(&env);
+        cmd.args(["new", "--no-interactive"]).args(args);
+        cmd.assert().code(1).stdout("");
+    }
+    assert!(env.list_stack_files().is_empty());
+}
+
+/// Items of such a category would be in the archive, but open
+#[test]
+fn test_category_cannot_be_the_archive() {
+    let env = TestEnv::new();
+    env.write_global_config(&GlobalConfigBuilder::new().build());
+    env.write_project_config(
+        &ProjectConfigBuilder::new()
+            .archive_dir("done")
+            .template_dir("templates")
+            .build(),
+    );
+
+    for category in ["done", "templates"] {
+        qs_cmd(&env)
+            .args(["new", "Task", "--no-interactive", "--category", category])
+            .assert()
+            .code(1)
+            .stdout("");
+    }
+    assert_eq!(env.count_all_items(), 0);
 }

@@ -5,23 +5,22 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use std::collections::HashSet;
-use std::io::IsTerminal;
-
-use anyhow::{Context, Result};
+use anyhow::{bail, Result};
 use chrono::Utc;
 use owo_colors::OwoColorize;
 
+use super::{ensure_not_empty, list::sort_items, SortBy};
 use crate::{
     config::Config,
     editor, id,
-    item::{is_url, normalize_identifier, Frontmatter, Item, Status},
-    storage,
+    item::{normalize_identifier, Frontmatter, Item, Status},
+    storage::{self, AttachmentResult, LoadedItem, Vocabulary},
     tui::{self, screens::NewItemWizard},
     ui::{self, InteractiveArgs},
 };
 
 /// Arguments for the new command
+#[derive(Debug, Default)]
 pub struct NewArgs {
     pub title: Option<String>,
     pub labels: Vec<String>,
@@ -29,506 +28,205 @@ pub struct NewArgs {
     pub attachments: Vec<String>,
     pub interactive: InteractiveArgs,
     pub as_template: bool,
+    /// `Some(None)` shows a selection of templates
     #[allow(clippy::option_option)]
     pub from_template: Option<Option<String>>,
+}
+
+/// Content of an item to create
+struct Draft {
+    title: String,
+    status: Status,
+    labels: Vec<String>,
+    category: Option<String>,
+    body: String,
 }
 
 /// Executes the new command.
 pub fn execute(args: NewArgs) -> Result<()> {
     let mut config = Config::load()?;
 
-    // Handle --from-template
-    if let Some(ref template_ref) = args.from_template {
-        return execute_from_template(&mut config, &args, template_ref.as_deref());
-    }
+    ensure_not_empty("Title", &args.title)?;
+    ensure_not_empty("Label", &args.labels)?;
+    ensure_not_empty("Category", &args.category)?;
 
-    // If no title provided and we're in a terminal, launch the wizard
-    if args.title.is_none() {
-        if !std::io::stdout().is_terminal() {
-            anyhow::bail!("Title is required in non-interactive mode");
+    let template = match &args.from_template {
+        Some(Some(reference)) => Some(storage::find_template(&config, reference)?),
+        Some(None) => {
+            if !args.interactive.allows_wizard() {
+                bail!("Template reference required in non-interactive mode");
+            }
+            let Some(template) = select_template(&config)? else {
+                ui::print_cancelled();
+                return Ok(());
+            };
+            Some(template)
         }
-        return execute_wizard(&config, args.as_template);
-    }
+        None => None,
+    };
 
-    let title = args.title.unwrap();
+    let mut labels = template
+        .as_ref()
+        .map(|template| template.labels().to_vec())
+        .unwrap_or_default();
+    labels.extend(args.labels.iter().map(|label| normalize_identifier(label)));
 
-    // Validate title is not empty
-    if title.trim().is_empty() {
-        anyhow::bail!("Title cannot be empty");
-    }
+    // The category of a template can be a directory that was created by hand, so it's not normalized
+    let category = args
+        .category
+        .as_deref()
+        .map(normalize_identifier)
+        .or_else(|| storage::item_category(&config, template.as_ref()?));
 
-    // Validate labels are not empty
-    for label in &args.labels {
-        if label.trim().is_empty() {
-            anyhow::bail!("Label cannot be empty");
-        }
-    }
-
-    // Validate category is not empty
-    if let Some(ref cat) = args.category {
-        if cat.trim().is_empty() {
-            anyhow::bail!("Category cannot be empty");
-        }
-    }
-
-    // Get author name (prompts if not available)
-    let author = config.user_name_or_prompt()?;
-
-    // Generate ID
-    let id = id::generate(config.id_pattern());
-
-    // Normalize labels and category (spaces -> hyphens)
-    let labels: Vec<String> = args
-        .labels
-        .iter()
-        .map(|l| normalize_identifier(l))
-        .collect();
-    let category = args.category.as_deref().map(normalize_identifier);
-
-    // Determine status based on --as-template flag
     let status = if args.as_template {
         Status::Template
     } else {
         Status::Open
     };
+    let body = template
+        .as_ref()
+        .map(|template| template.body.clone())
+        .unwrap_or_default();
 
-    // Create frontmatter
-    let frontmatter = Frontmatter {
-        id,
-        title,
-        author,
-        created_at: Utc::now(),
-        status,
-        labels,
-        attachments: vec![],
-    };
-
-    // Create item
-    let mut item = Item::new(frontmatter);
-
-    // Save to disk (category determines folder placement)
-    let path = if args.as_template {
-        storage::create_template(&config, &item, category.as_deref())?
-    } else {
-        storage::create_item(&config, &item, category.as_deref())?
-    };
-
-    // Process attachments if any
-    if !args.attachments.is_empty() {
-        ui::process_and_save_attachments(&mut item, &path, &args.attachments)?;
-    }
-
-    // Resolve interactive mode (editor doesn't require terminal check)
-    let interactive = args.interactive.is_enabled(&config);
-
-    // Open editor if interactive
-    if interactive {
-        editor::open(&path, &config).context("Failed to open editor")?;
-    }
-
-    // Output the path (for scripting)
-    println!("{}", config.relative_path(&path).display());
-
-    Ok(())
-}
-
-/// Collect existing categories and labels from all items.
-pub fn collect_existing_metadata(config: &Config) -> (Vec<String>, Vec<String>) {
-    let mut categories: HashSet<String> = HashSet::new();
-    let mut labels: HashSet<String> = HashSet::new();
-
-    let paths: Vec<_> = storage::walk_all(config).collect();
-
-    for path in paths {
-        if let Ok(item) = Item::load(&path) {
-            // Derive category from path
-            if let Some(cat) = storage::derive_category(config, &path) {
-                categories.insert(cat);
-            }
-            for label in item.labels() {
-                labels.insert(label.clone());
-            }
+    let Some(title) = args.title else {
+        if !args.interactive.allows_wizard() {
+            bail!("Title is required in non-interactive mode");
         }
-    }
-
-    let mut categories: Vec<_> = categories.into_iter().collect();
-    let mut labels: Vec<_> = labels.into_iter().collect();
-    categories.sort();
-    labels.sort();
-
-    (categories, labels)
-}
-
-/// Execute the wizard flow for creating a new item.
-fn execute_wizard(config: &Config, as_template: bool) -> Result<()> {
-    // Collect existing metadata
-    let (existing_categories, existing_labels) = collect_existing_metadata(config);
-
-    // Run the wizard
-    let wizard = NewItemWizard::new(existing_categories, existing_labels);
-    let Some(output) = tui::run(wizard)? else {
-        println!("{}", "Cancelled.".dimmed());
-        return Ok(());
-    };
-
-    // Get author name
-    let mut config = Config::load()?;
-    let author = config.user_name_or_prompt()?;
-
-    // Generate ID
-    let id = id::generate(config.id_pattern());
-
-    // Normalize labels and category (spaces -> hyphens)
-    let labels: Vec<String> = output
-        .labels
-        .iter()
-        .map(|l| normalize_identifier(l))
-        .collect();
-    let category = output.category.as_deref().map(normalize_identifier);
-
-    // Determine status based on --as-template flag
-    let status = if as_template {
-        Status::Template
-    } else {
-        Status::Open
-    };
-
-    // Create frontmatter from wizard output
-    let frontmatter = Frontmatter {
-        id,
-        title: output.title,
-        author,
-        created_at: Utc::now(),
-        status,
-        labels,
-        attachments: vec![],
-    };
-
-    // Create item
-    let mut item = Item::new(frontmatter);
-
-    // Save to disk (category determines folder placement)
-    let path = if as_template {
-        storage::create_template(&config, &item, category.as_deref())?
-    } else {
-        storage::create_item(&config, &item, category.as_deref())?
-    };
-
-    // Process attachments
-    if !output.attachments.is_empty() {
-        ui::process_and_save_attachments(&mut item, &path, &output.attachments)?;
-    }
-
-    // Open editor for content (unless skip_editor was set via Ctrl+Shift+S)
-    if !output.skip_editor {
-        editor::open(&path, &config).context("Failed to open editor")?;
-    }
-
-    // Output the path
-    println!("{}", config.relative_path(&path).display());
-
-    Ok(())
-}
-
-/// Execute the from-template flow.
-///
-/// If `template_ref` is `None`, shows template selection TUI.
-/// Otherwise, loads the template by ID/title reference.
-fn execute_from_template(
-    config: &mut Config,
-    args: &NewArgs,
-    template_ref: Option<&str>,
-) -> Result<()> {
-    // Load template
-    let template = if let Some(reference) = template_ref {
-        // Direct reference - find by ID or title
-        let template_path = storage::find_template(config, reference)?;
-        Item::load(&template_path)?
-    } else {
-        // No reference - show template selection TUI
-        if !std::io::stdout().is_terminal() {
-            anyhow::bail!("Template reference required in non-interactive mode");
-        }
-        let Some(selected) = select_template(config)? else {
-            println!("{}", "Cancelled.".dimmed());
-            return Ok(());
+        let draft = Draft {
+            title: template
+                .as_ref()
+                .map(|template| template.title().to_string())
+                .unwrap_or_default(),
+            status,
+            labels,
+            category,
+            body,
         };
-        selected
+        let mut attachments: Vec<String> = template
+            .iter()
+            .flat_map(|template| {
+                let names = template.attachments().iter();
+                names.map(|name| storage::attachment_source(template, name))
+            })
+            .collect();
+        attachments.extend(args.attachments);
+        return execute_wizard(&mut config, draft, attachments);
     };
 
-    // Get template's category (may be inherited)
-    let template_category = template
-        .path
-        .as_ref()
-        .and_then(|p| storage::derive_category(config, p));
-
-    // Use CLI category if specified, otherwise inherit from template
-    let category = args
-        .category
-        .as_deref()
-        .map(normalize_identifier)
-        .or(template_category);
-
-    // Merge labels: template labels + CLI labels
-    let mut labels: Vec<String> = template.labels().to_vec();
-    for label in &args.labels {
-        let normalized = normalize_identifier(label);
-        if !labels.contains(&normalized) {
-            labels.push(normalized);
-        }
-    }
-
-    // If no title provided, launch wizard with template data pre-filled
-    if args.title.is_none() {
-        if !std::io::stdout().is_terminal() {
-            anyhow::bail!("Title is required in non-interactive mode");
-        }
-        return execute_wizard_from_template(config, &template, category.as_deref(), &labels);
-    }
-
-    let title = args.title.clone().unwrap();
-
-    // Validate title is not empty
-    if title.trim().is_empty() {
-        anyhow::bail!("Title cannot be empty");
-    }
-
-    // Get author name
-    let author = config.user_name_or_prompt()?;
-
-    // Generate new ID
-    let id = id::generate(config.id_pattern());
-
-    // Create frontmatter
-    let frontmatter = Frontmatter {
-        id,
+    let interactive = args.interactive.is_enabled(&config);
+    let draft = Draft {
         title,
-        author,
-        created_at: Utc::now(),
-        status: Status::Open,
+        status,
         labels,
-        attachments: vec![],
+        category,
+        body,
     };
-
-    // Create item with template's body content
-    let mut item = Item::new(frontmatter);
-    item.body.clone_from(&template.body);
-
-    // Save to disk
-    let path = storage::create_item(config, &item, category.as_deref())?;
-
-    // Copy template attachments (files are copied from template dir, URLs are added directly)
-    copy_template_attachments(&template, &mut item, &path)?;
-
-    // Process CLI attachments (if any)
-    if !args.attachments.is_empty() {
-        ui::process_and_save_attachments(&mut item, &path, &args.attachments)?;
+    let mut created = create(&mut config, draft, interactive)?;
+    if let Some(template) = &template {
+        copy_template_attachments(template, &mut created)?;
     }
-
-    // Resolve interactive mode
-    let interactive = args.interactive.is_enabled(config);
-
-    // Open editor if interactive
-    if interactive {
-        editor::open(&path, config).context("Failed to open editor")?;
-    }
-
-    // Output the path
-    println!("{}", config.relative_path(&path).display());
-
-    Ok(())
+    finish(&config, created, &args.attachments, interactive)
 }
 
-/// Execute wizard flow with template data pre-filled.
-fn execute_wizard_from_template(
-    config: &Config,
-    template: &Item,
-    category: Option<&str>,
-    labels: &[String],
-) -> Result<()> {
-    // Collect existing metadata for autocomplete
-    let (existing_categories, existing_labels) = collect_existing_metadata(config);
-
-    // Resolve template attachments to full paths for pre-population
-    // URLs are kept as-is, file attachments are converted to full paths
-    let template_attachments: Vec<String> = resolve_template_attachments(template);
-
-    // Create pre-populated wizard
-    let wizard = NewItemWizard::new(existing_categories, existing_labels)
-        .with_title(template.title())
-        .with_attachments(template_attachments)
-        .with_category(category.map(String::from))
-        .with_labels(labels);
+/// Lets the user complete a draft in the wizard, then creates the item.
+fn execute_wizard(config: &mut Config, draft: Draft, attachments: Vec<String>) -> Result<()> {
+    let items = storage::load_items(storage::walk_all(config));
+    let wizard = NewItemWizard::new(Vocabulary::new(config, &items))
+        .with_title(&draft.title)
+        .with_attachments(attachments)
+        .with_category(draft.category)
+        .with_labels(&draft.labels);
 
     let Some(output) = tui::run(wizard)? else {
-        println!("{}", "Cancelled.".dimmed());
+        ui::print_cancelled();
         return Ok(());
     };
 
-    // Get author name
-    let mut config = Config::load()?;
-    let author = config.user_name_or_prompt()?;
-
-    // Generate ID
-    let id = id::generate(config.id_pattern());
-
-    // Normalize category
-    let category = output.category.as_deref().map(normalize_identifier);
-
-    // Create frontmatter
-    let frontmatter = Frontmatter {
-        id,
+    let draft = Draft {
         title: output.title,
-        author,
-        created_at: Utc::now(),
-        status: Status::Open,
         labels: output.labels,
-        attachments: vec![],
+        category: output.category,
+        ..draft
     };
+    let created = create(config, draft, true)?;
+    finish(config, created, &output.attachments, !output.skip_editor)
+}
 
-    // Create item with template's body content
-    let mut item = Item::new(frontmatter);
-    item.body.clone_from(&template.body);
+/// Creates the file of a new item, whose author is prompted for if that's allowed.
+fn create(config: &mut Config, draft: Draft, can_prompt: bool) -> Result<LoadedItem> {
+    let mut item = Item::new(Frontmatter {
+        id: id::generate(config.id_pattern()),
+        title: draft.title,
+        author: config.user_name_or_prompt(can_prompt)?,
+        created_at: Utc::now(),
+        status: draft.status,
+        labels: vec![],
+        attachments: vec![],
+        extra: String::new(),
+    });
+    for label in &draft.labels {
+        item.add_label(label);
+    }
+    item.body = draft.body;
+    let path = storage::create_item(config, &item, draft.category.as_deref())?;
 
-    // Save to disk
-    let path = storage::create_item(&config, &item, category.as_deref())?;
+    Ok(LoadedItem { path, item })
+}
 
-    // Process attachments
-    if !output.attachments.is_empty() {
-        ui::process_and_save_attachments(&mut item, &path, &output.attachments)?;
+/// Adds the attachments to a created item, opens the editor and prints the path for scripts.
+fn finish(
+    config: &Config,
+    LoadedItem { path, mut item }: LoadedItem,
+    attachments: &[String],
+    opens_editor: bool,
+) -> Result<()> {
+    if !attachments.is_empty() {
+        ui::process_and_save_attachments(&mut item, &path, attachments)?;
+    }
+    if opens_editor {
+        editor::open(&path, config)?;
     }
 
-    // Open editor for content (unless skip_editor was set via Ctrl+Shift+S)
-    if !output.skip_editor {
-        editor::open(&path, &config).context("Failed to open editor")?;
-    }
-
-    // Output the path
     println!("{}", config.relative_path(&path).display());
-
     Ok(())
 }
 
-/// Resolves template attachments to full paths.
-///
-/// URLs are kept as-is. File attachments are converted to full paths
-/// by combining the template's directory with the attachment filename.
-fn resolve_template_attachments(template: &Item) -> Vec<String> {
-    let template_dir = template
-        .path
-        .as_ref()
-        .and_then(|p| p.parent())
-        .map(std::path::Path::to_path_buf);
-
-    template
-        .attachments()
-        .iter()
-        .map(|attachment| {
-            if is_url(attachment) {
-                // URLs are kept as-is
-                attachment.clone()
-            } else if let Some(ref dir) = template_dir {
-                // File attachments: convert to full path
-                dir.join(attachment).display().to_string()
-            } else {
-                // No template path, keep as-is (will fail gracefully)
-                attachment.clone()
-            }
-        })
-        .collect()
-}
-
-/// Copies template attachments to a new item.
-///
-/// - URL attachments are added directly to the item's frontmatter
-/// - File attachments are copied from the template's directory to the item's directory
+/// Copies the attachments of a template to a new item.
 fn copy_template_attachments(
     template: &Item,
-    item: &mut Item,
-    item_path: &std::path::Path,
+    LoadedItem { path, item }: &mut LoadedItem,
 ) -> Result<()> {
-    let template_attachment_dir = template.attachment_dir();
+    if template.attachments().is_empty() {
+        return Ok(());
+    }
 
-    let item_attachment_dir = storage::attachment_dir_for_item(item_path);
-
-    for attachment in template.attachments() {
-        if is_url(attachment) {
-            // URL: add directly to item
-            item.add_attachment(attachment.clone());
-            println!("  {} {}", "+".green(), attachment);
-        } else {
-            // File: copy from template's attachment directory
-            let source_path = template_attachment_dir
-                .as_ref()
-                .map(|dir| dir.join(attachment));
-
-            if let Some(source_path) = source_path.filter(|p| p.exists()) {
-                let counter = item.next_attachment_counter();
-                let new_filename =
-                    storage::copy_attachment(&source_path, &item_attachment_dir, counter)?;
-                item.add_attachment(new_filename.clone());
-                println!("  {} {} -> {}", "+".green(), attachment, new_filename);
-            } else {
-                eprintln!(
-                    "  {} Template attachment not found: {}",
-                    "!".yellow(),
-                    attachment
-                );
+    let result = template.attachments().iter().try_for_each(|name| {
+        let source = storage::attachment_source(template, name);
+        match storage::process_attachment(&source, item, path)? {
+            AttachmentResult::UrlAdded(url) => ui::print_added_attachment(&url, None),
+            AttachmentResult::FileCopied { new_name, .. } => {
+                ui::print_added_attachment(name, Some(&new_name));
+            }
+            AttachmentResult::FileNotFound(_) => {
+                eprintln!("  {} Template attachment not found: {name}", "!".yellow());
             }
         }
-    }
+        anyhow::Ok(())
+    });
 
-    // Save updated item with attachments
-    if !template.attachments().is_empty() {
-        item.save(item_path)?;
-    }
-
-    Ok(())
+    // Also if one of them failed: the files of the previous ones are already copied
+    item.save(path)?;
+    result
 }
 
-/// Show template selection TUI and return selected template.
+/// Shows the template selection and returns the selected template.
 fn select_template(config: &Config) -> Result<Option<Item>> {
-    let templates: Vec<Item> = storage::walk_templates(config)
-        .filter_map(|path| Item::load(&path).ok())
-        .collect();
-
+    let mut templates = storage::load_items(storage::walk_templates(config));
     if templates.is_empty() {
-        anyhow::bail!(
-            "No templates found. Create one with: qs new --as-template \"Template Name\""
-        );
+        bail!("No templates found. Create one with: qs new --as-template \"Template Name\"");
     }
+    sort_items(&mut templates, SortBy::Id);
 
-    // Format templates in tabular layout matching the item list
-    let header = format!(
-        "{:<15}  {:<40}  {:<20}  {}",
-        "ID", "Title", "Labels", "Category"
-    );
-
-    let options: Vec<String> = templates
-        .iter()
-        .map(|t| {
-            let labels_str = ui::truncate(&t.labels().join(", "), 20);
-            let title_truncated = ui::truncate(t.title(), 40);
-            let category = t
-                .path
-                .as_ref()
-                .and_then(|p| storage::derive_category(config, p))
-                .unwrap_or_default();
-
-            format!(
-                "{:<15}  {}  {}  {}",
-                t.id(),
-                ui::pad_to_width(&title_truncated, 40),
-                ui::pad_to_width(&labels_str, 20),
-                category
-            )
-        })
-        .collect();
-
-    let Some(selection) = ui::select_from_list_with_header("Select a template", &header, &options)?
-    else {
-        return Ok(None);
-    };
-
-    Ok(Some(templates.into_iter().nth(selection).unwrap()))
+    let selection = ui::select_item("Select a template", &templates, config, false)?;
+    Ok(selection.map(|index| templates.swap_remove(index)))
 }

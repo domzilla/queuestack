@@ -8,12 +8,15 @@
 pub mod attach;
 pub mod close;
 pub mod completions;
+pub mod edit;
 pub mod init;
 pub mod list;
 pub mod new;
 pub mod search;
 pub mod setup;
 pub mod update;
+
+use anyhow::{bail, Result};
 
 pub use self::{
     attach::{
@@ -29,3 +32,11 @@ pub use self::{
     update::{execute as update, UpdateArgs},
 };
 pub use crate::ui::InteractiveArgs;
+
+/// Fails if one of the values given for an argument is blank.
+fn ensure_not_empty<'a>(name: &str, values: impl IntoIterator<Item = &'a String>) -> Result<()> {
+    if values.into_iter().any(|value| value.trim().is_empty()) {
+        bail!("{name} cannot be empty");
+    }
+    Ok(())
+}

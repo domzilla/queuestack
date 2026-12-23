@@ -5,7 +5,7 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use std::fs;
+use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
 use owo_colors::OwoColorize;
@@ -16,7 +16,6 @@ use crate::config::{project::PROJECT_CONFIG_FILE, Config, ProjectConfig};
 pub fn execute() -> Result<()> {
     let config = Config::for_init()?;
 
-    // Check if already initialized
     let config_path = config.project_root().join(PROJECT_CONFIG_FILE);
     if config_path.exists() {
         anyhow::bail!(
@@ -25,44 +24,21 @@ pub fn execute() -> Result<()> {
         );
     }
 
-    // Get directory names from global config (with defaults)
-    let stack_dir = config.stack_dir();
-    let archive_dir = config.archive_dir();
-    let template_dir = config.template_dir();
-
-    // Create project config with comments (all options commented out, using global defaults)
     ProjectConfig::save_with_comments(config.project_root())?;
 
-    // Create queuestack directory
-    let stack_path = config.project_root().join(stack_dir);
-    fs::create_dir_all(&stack_path).with_context(|| {
-        format!(
-            "Failed to create queuestack directory: {}",
-            stack_path.display()
-        )
-    })?;
-
-    // Create archive directory
-    let archive_path = stack_path.join(archive_dir);
-    fs::create_dir_all(&archive_path).with_context(|| {
-        format!(
-            "Failed to create archive directory: {}",
-            archive_path.display()
-        )
-    })?;
-
-    // Create template directory
-    let template_path = stack_path.join(template_dir);
-    fs::create_dir_all(&template_path).with_context(|| {
-        format!(
-            "Failed to create template directory: {}",
-            template_path.display()
-        )
-    })?;
+    let stack_path = config.stack_path();
+    create_directory("queuestack", &stack_path)?;
+    create_directory("archive", &config.archive_path())?;
+    create_directory("template", &config.template_path())?;
 
     println!("{} Initialized queuestack project", "✓".green());
     println!("  {} {}", "Config:".dimmed(), config_path.display());
     println!("  {} {}", "Items:".dimmed(), stack_path.display());
 
     Ok(())
+}
+
+fn create_directory(name: &str, path: &Path) -> Result<()> {
+    fs::create_dir_all(path)
+        .with_context(|| format!("Failed to create {name} directory: {}", path.display()))
 }

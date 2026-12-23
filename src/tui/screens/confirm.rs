@@ -1,25 +1,29 @@
-//! Confirmation dialog screen.
+//! # Confirm
 //!
 //! A simple yes/no modal dialog for confirming destructive actions.
+//!
+//! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
+//! Licensed under the MIT License.
 
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::KeyCode;
 use ratatui::{
     buffer::Buffer,
-    layout::Rect,
+    layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Widget},
+    widgets::{Paragraph, Widget},
     Frame,
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::tui::{event::TuiEvent, run, AppResult, TuiApp};
+use crate::tui::{event::TuiEvent, run, widgets::render_popup, AppResult, TuiApp};
 
 /// Confirmation dialog state.
+#[derive(Debug)]
 pub struct ConfirmDialog {
     message: String,
-    selected: bool, // true = Yes, false = No
+    yes_selected: bool,
 }
 
 impl ConfirmDialog {
@@ -27,7 +31,7 @@ impl ConfirmDialog {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            selected: false, // Default to "No" for safety
+            yes_selected: false, // Default to "No" for safety
         }
     }
 
@@ -35,49 +39,19 @@ impl ConfirmDialog {
     #[allow(clippy::cast_possible_truncation)]
     fn popup_size(&self) -> (u16, u16) {
         let msg_width = self.message.width() as u16;
-        // Width: message width + padding, minimum for buttons
-        let width = msg_width.max(20) + 4;
-        // Height: message + buttons + borders
-        let height = 5;
-        (width, height)
+        // Width: message + padding and borders, with a minimum for the buttons
+        // Height: message + empty line + buttons + borders
+        (msg_width.max(20) + 4, 5)
     }
 
     fn render_popup(&self, area: Rect, buf: &mut Buffer) {
-        let (width, height) = self.popup_size();
-        let popup_area = centered_rect(width, height, area);
+        let inner = render_popup(area, buf, self.popup_size(), "Confirm", Color::Yellow);
+        let [message_area, _, buttons_area] =
+            Layout::vertical([Constraint::Length(1); 3]).areas(inner);
 
-        // Dim the background
-        for y in area.top()..area.bottom() {
-            for x in area.left()..area.right() {
-                if let Some(cell) = buf.cell_mut((x, y)) {
-                    cell.set_style(
-                        Style::default()
-                            .fg(Color::DarkGray)
-                            .add_modifier(Modifier::DIM),
-                    );
-                }
-            }
-        }
+        Paragraph::new(self.message.as_str()).render(message_area, buf);
 
-        // Clear the popup area
-        Clear.render(popup_area, buf);
-
-        // Render the popup block
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Yellow))
-            .title(" Confirm ");
-
-        let inner = block.inner(popup_area);
-        block.render(popup_area, buf);
-
-        // Render message
-        let msg = Paragraph::new(self.message.as_str());
-        let msg_area = Rect::new(inner.x, inner.y, inner.width, 1);
-        msg.render(msg_area, buf);
-
-        // Render buttons
-        let yes_style = if self.selected {
+        let yes_style = if self.yes_selected {
             Style::default()
                 .fg(Color::Green)
                 .add_modifier(Modifier::BOLD)
@@ -85,7 +59,7 @@ impl ConfirmDialog {
             Style::default().fg(Color::DarkGray)
         };
 
-        let no_style = if self.selected {
+        let no_style = if self.yes_selected {
             Style::default().fg(Color::DarkGray)
         } else {
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
@@ -93,14 +67,12 @@ impl ConfirmDialog {
 
         let buttons = Line::from(vec![
             Span::raw("  "),
-            Span::styled(if self.selected { "[Yes]" } else { " Yes " }, yes_style),
+            Span::styled(if self.yes_selected { "[Yes]" } else { " Yes " }, yes_style),
             Span::raw("   "),
-            Span::styled(if self.selected { " No " } else { "[No]" }, no_style),
+            Span::styled(if self.yes_selected { " No " } else { "[No]" }, no_style),
         ]);
 
-        let buttons_para = Paragraph::new(buttons);
-        let buttons_area = Rect::new(inner.x, inner.y + 2, inner.width, 1);
-        buttons_para.render(buttons_area, buf);
+        Paragraph::new(buttons).render(buttons_area, buf);
     }
 }
 
@@ -110,31 +82,24 @@ impl TuiApp for ConfirmDialog {
     fn handle_event(&mut self, event: &TuiEvent) -> Option<AppResult<Self::Output>> {
         match event {
             TuiEvent::Key(key) => {
-                // Handle Ctrl+C
-                if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-                    return Some(AppResult::Cancelled);
-                }
-
                 match key.code {
-                    // Quick keys for Yes/No
                     KeyCode::Char('y' | 'Y') => Some(AppResult::Done(true)),
                     KeyCode::Char('n' | 'N') => Some(AppResult::Done(false)),
 
-                    // Arrow navigation
                     KeyCode::Left | KeyCode::Char('h') => {
-                        self.selected = true; // Yes is on left
+                        self.yes_selected = true; // Yes is on left
                         None
                     }
                     KeyCode::Right | KeyCode::Char('l') => {
-                        self.selected = false; // No is on right
+                        self.yes_selected = false; // No is on right
                         None
                     }
                     KeyCode::Tab => {
-                        self.selected = !self.selected;
+                        self.yes_selected = !self.yes_selected;
                         None
                     }
 
-                    KeyCode::Enter => Some(AppResult::Done(self.selected)),
+                    KeyCode::Enter => Some(AppResult::Done(self.yes_selected)),
                     KeyCode::Esc => Some(AppResult::Cancelled),
                     _ => None,
                 }
@@ -148,13 +113,6 @@ impl TuiApp for ConfirmDialog {
     }
 }
 
-/// Calculate a centered rectangle within the given area.
-fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
-    let x = area.x + area.width.saturating_sub(width) / 2;
-    let y = area.y + area.height.saturating_sub(height) / 2;
-    Rect::new(x, y, width.min(area.width), height.min(area.height))
-}
-
 /// Show a confirmation dialog.
 ///
 /// Returns `Ok(Some(true))` if confirmed, `Ok(Some(false))` if declined,
@@ -166,8 +124,9 @@ pub fn confirm(message: &str) -> Result<Option<bool>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crossterm::event::{KeyEvent, KeyModifiers};
+
+    use super::*;
 
     fn key_event(code: KeyCode) -> TuiEvent {
         TuiEvent::Key(KeyEvent::new(code, KeyModifiers::empty()))
@@ -175,8 +134,9 @@ mod tests {
 
     #[test]
     fn test_default_is_no() {
-        let dialog = ConfirmDialog::new("Test?");
-        assert!(!dialog.selected);
+        let mut dialog = ConfirmDialog::new("Test?");
+        let result = dialog.handle_event(&key_event(KeyCode::Enter));
+        assert_eq!(result, Some(AppResult::Done(false)));
     }
 
     #[test]
@@ -196,31 +156,31 @@ mod tests {
     #[test]
     fn test_arrow_navigation() {
         let mut dialog = ConfirmDialog::new("Test?");
-        assert!(!dialog.selected); // Default No
+        assert!(!dialog.yes_selected); // Default No
 
         dialog.handle_event(&key_event(KeyCode::Left));
-        assert!(dialog.selected); // Now Yes
+        assert!(dialog.yes_selected); // Now Yes
 
         dialog.handle_event(&key_event(KeyCode::Right));
-        assert!(!dialog.selected); // Back to No
+        assert!(!dialog.yes_selected); // Back to No
     }
 
     #[test]
     fn test_tab_toggle() {
         let mut dialog = ConfirmDialog::new("Test?");
-        assert!(!dialog.selected);
+        assert!(!dialog.yes_selected);
 
         dialog.handle_event(&key_event(KeyCode::Tab));
-        assert!(dialog.selected);
+        assert!(dialog.yes_selected);
 
         dialog.handle_event(&key_event(KeyCode::Tab));
-        assert!(!dialog.selected);
+        assert!(!dialog.yes_selected);
     }
 
     #[test]
     fn test_enter_confirms_selection() {
         let mut dialog = ConfirmDialog::new("Test?");
-        dialog.selected = true;
+        dialog.yes_selected = true;
         let result = dialog.handle_event(&key_event(KeyCode::Enter));
         assert_eq!(result, Some(AppResult::Done(true)));
     }

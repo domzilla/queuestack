@@ -5,14 +5,20 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
 use owo_colors::OwoColorize;
 
-use crate::{config::Config, item::is_url, storage, ui};
+use crate::{
+    config::Config,
+    item::{Item, Status},
+    storage::{self, ItemRef, LoadedItem},
+    ui,
+};
 
 /// Arguments for the attach add subcommand
+#[derive(Debug)]
 pub struct AttachAddArgs {
     pub id: Option<String>,
     pub file: Option<PathBuf>,
@@ -20,32 +26,25 @@ pub struct AttachAddArgs {
 }
 
 /// Arguments for the attach remove subcommand
+#[derive(Debug)]
 pub struct AttachRemoveArgs {
     pub id: Option<String>,
     pub file: Option<PathBuf>,
+    /// Positions in the list of attachments (1-based)
     pub indices: Vec<usize>,
 }
 
 /// Executes the attach add command.
-pub fn execute_add(args: &AttachAddArgs) -> Result<()> {
-    if args.sources.is_empty() {
-        bail!("No files or URLs specified");
-    }
-
+pub fn execute_add(args: AttachAddArgs) -> Result<()> {
     let config = Config::load()?;
+    let LoadedItem { path, mut item } =
+        ItemRef::from_options(args.id, args.file)?.resolve(&config)?;
 
-    // Resolve item from --id or --file
-    let item_ref = storage::ItemRef::from_options(args.id.clone(), args.file.clone())?;
-    let storage::LoadedItem { path, mut item } = item_ref.resolve(&config)?;
-
-    // Check item is not closed
-    if item.status() == crate::item::Status::Closed {
+    if item.status() == Status::Closed {
         bail!("Cannot attach to a closed item. Use 'qs reopen' first.");
     }
 
-    // Process attachments
     let added_count = ui::process_and_save_attachments(&mut item, &path, &args.sources)?;
-
     if added_count == 0 {
         bail!("No attachments were added (all files not found)");
     }
@@ -61,74 +60,57 @@ pub fn execute_add(args: &AttachAddArgs) -> Result<()> {
 }
 
 /// Executes the attach remove command.
-pub fn execute_remove(args: &AttachRemoveArgs) -> Result<()> {
-    if args.indices.is_empty() {
-        bail!("No attachment indices specified");
-    }
-
+pub fn execute_remove(args: AttachRemoveArgs) -> Result<()> {
     let config = Config::load()?;
-
-    // Resolve item from --id or --file
-    let item_ref = storage::ItemRef::from_options(args.id.clone(), args.file.clone())?;
-    let storage::LoadedItem { path, mut item } = item_ref.resolve(&config)?;
+    let LoadedItem { path, mut item } =
+        ItemRef::from_options(args.id, args.file)?.resolve(&config)?;
 
     let attachment_count = item.attachments().len();
     if attachment_count == 0 {
         bail!("Item has no attachments");
     }
 
-    // Get attachment directory
-    let attachment_dir = item
-        .attachment_dir()
-        .ok_or_else(|| anyhow::anyhow!("Invalid item path"))?;
-
-    // Validate all indices first (1-based from user)
-    for &idx in &args.indices {
-        if idx == 0 || idx > attachment_count {
-            bail!(
-                "Invalid attachment index: {idx}. Item has {attachment_count} attachment(s). Use 'qs list --attachments --id <ID>' to see the list."
-            );
-        }
+    let mut indices = args.indices;
+    if let Some(idx) = indices
+        .iter()
+        .find(|idx| !(1..=attachment_count).contains(idx))
+    {
+        bail!(
+            "Invalid attachment index: {idx}. Item has {attachment_count} attachment(s). Use 'qs list --attachments --id <ID>' to see the list."
+        );
     }
 
-    // Sort indices in descending order to remove from end first (preserves indices)
-    let mut indices: Vec<usize> = args.indices.clone();
-    indices.sort_unstable();
-    indices.reverse();
+    // From the end, as removing an attachment shifts the ones after it
+    indices.sort_unstable_by(|a, b| b.cmp(a));
     indices.dedup();
+    let removed: Vec<_> = indices
+        .into_iter()
+        .filter_map(|idx| Some((idx - 1, item.remove_attachment(idx - 1)?)))
+        .collect();
 
-    let mut removed_count = 0;
-
-    for idx in indices {
-        // Convert from 1-based to 0-based
-        let idx_0 = idx - 1;
-
-        if let Some(removed) = item.remove_attachment(idx_0) {
-            // If it's a file (not URL), delete from disk
-            if !is_url(&removed) {
-                if let Err(e) = storage::delete_attachment(&attachment_dir, &removed) {
-                    eprintln!(
-                        "  {} Failed to delete file {}: {}",
-                        "!".yellow(),
-                        removed,
-                        e
-                    );
-                }
-            }
-            println!("  {} [{}] {}", "-".red(), idx, removed);
-            removed_count += 1;
-        }
-    }
-
-    // Save updated item
     item.save(&path)?;
+    delete_removed_attachments(&item, &path, &removed);
 
     println!(
         "\n{} Removed {} attachment(s) from {}",
         "✓".green(),
-        removed_count,
+        removed.len(),
         config.relative_path(&path).display()
     );
 
     Ok(())
+}
+
+/// Deletes the files of attachments that were removed from a saved item, given with the positions
+/// (0-based) they had.
+pub(super) fn delete_removed_attachments(item: &Item, path: &Path, removed: &[(usize, String)]) {
+    for (index, name) in removed {
+        // The item can list the same file twice
+        if !item.attachments().contains(name) {
+            if let Err(e) = storage::delete_attachment(path, name) {
+                eprintln!("  {} Failed to delete file {name}: {e}", "!".yellow());
+            }
+        }
+        println!("  {} [{}] {}", "-".red(), index + 1, name);
+    }
 }

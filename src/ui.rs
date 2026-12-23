@@ -6,73 +6,29 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use std::io::IsTerminal;
+use std::{
+    fmt::Display,
+    io::{BufWriter, IsTerminal, Write},
+    path::Path,
+};
 
 use anyhow::{Context, Result};
-
-use std::path::Path;
-
 use owo_colors::OwoColorize;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+pub use crate::tui::screens::{
+    confirm, select_from_list, select_from_list_filtered, select_from_list_with_header,
+    select_item_with_actions, ItemAction,
+};
 use crate::{
     config::Config,
     constants::{
         UI_COL_ID_WIDTH, UI_COL_STATUS_WIDTH, UI_LABELS_TRUNCATE_LEN, UI_TITLE_TRUNCATE_LEN,
     },
     editor,
-    item::{Item, Status},
+    item::Item,
     storage::{self, AttachmentResult},
-    tui::screens::{
-        confirm as tui_confirm, select_from_list as tui_select,
-        select_from_list_filtered as tui_select_filtered,
-        select_from_list_with_header as tui_select_with_header,
-        select_item_with_actions as tui_select_item_with_actions, ItemAction,
-    },
 };
-
-// Re-export ItemAction for commands
-pub use crate::tui::screens::ItemAction as ItemActionKind;
-
-// =============================================================================
-// Aggregation Utilities
-// =============================================================================
-
-use std::collections::HashMap;
-use std::hash::Hash;
-
-/// Counts occurrences by a single key extracted from each item.
-///
-/// For items that map to exactly one key (e.g., category).
-pub fn count_by<T, K, F>(items: &[T], key_fn: F) -> HashMap<K, usize>
-where
-    K: Eq + Hash,
-    F: Fn(&T) -> K,
-{
-    let mut counts = HashMap::new();
-    for item in items {
-        *counts.entry(key_fn(item)).or_insert(0) += 1;
-    }
-    counts
-}
-
-/// Counts occurrences by multiple keys extracted from each item.
-///
-/// For items that map to multiple keys (e.g., labels).
-pub fn count_by_many<T, K, I, F>(items: &[T], keys_fn: F) -> HashMap<K, usize>
-where
-    K: Eq + Hash,
-    I: IntoIterator<Item = K>,
-    F: Fn(&T) -> I,
-{
-    let mut counts = HashMap::new();
-    for item in items {
-        for key in keys_fn(item) {
-            *counts.entry(key).or_insert(0) += 1;
-        }
-    }
-    counts
-}
 
 // =============================================================================
 // Interactive Mode Resolution
@@ -90,169 +46,127 @@ pub struct InteractiveArgs {
 }
 
 impl InteractiveArgs {
-    /// Resolves interactive mode from flags and config default.
-    ///
-    /// Priority: explicit `--interactive` > explicit `--no-interactive` > config default
-    ///
-    /// Use this when you need fine-grained control (e.g., different behavior for
-    /// terminal vs. non-terminal). For the common case, use `should_run()` instead.
-    pub const fn resolve(&self, config_default: bool) -> bool {
-        if self.interactive {
-            true
-        } else if self.no_interactive {
-            false
-        } else {
-            config_default
-        }
+    /// Resolves interactive mode: the flags take precedence over the config.
+    const fn resolve(self, config_default: bool) -> bool {
+        self.interactive || (!self.no_interactive && config_default)
     }
 
     /// Returns whether interactive mode is enabled based on flags and config.
     ///
-    /// Equivalent to `resolve(config.interactive())`. Use this when you only need
-    /// the resolved boolean without a terminal check.
-    pub fn is_enabled(&self, config: &Config) -> bool {
+    /// Use this when you only need the resolved boolean without a terminal check.
+    pub fn is_enabled(self, config: &Config) -> bool {
         self.resolve(config.interactive())
     }
 
     /// Checks if interactive mode should run (enabled AND in a terminal).
     ///
     /// Use this for TUI/interactive features that require a terminal.
-    pub fn should_run(&self, config: &Config) -> bool {
+    pub fn should_run(self, config: &Config) -> bool {
         self.is_enabled(config) && std::io::stdout().is_terminal()
+    }
+
+    /// Checks if screens may be shown that the user asked for by leaving out an argument.
+    ///
+    /// The config doesn't matter, as there is no other way to go on.
+    pub fn allows_wizard(self) -> bool {
+        !self.no_interactive && std::io::stdout().is_terminal()
     }
 }
 
 // =============================================================================
-// Interactive Selection
+// Item Table
 // =============================================================================
 
-/// Generic interactive selection dialog.
-///
-/// Returns `Some(index)` if an item was selected, `None` if cancelled.
-pub fn select_from_list<T: ToString>(prompt: &str, options: &[T]) -> Result<Option<usize>> {
-    tui_select(prompt, options)
+/// Returns the header row for the columns of `item_row`.
+pub fn item_header(shows_status: bool) -> String {
+    format_row(
+        "ID",
+        shows_status.then_some("Status"),
+        "Title",
+        "Labels",
+        "Category",
+    )
 }
 
-/// Interactive selection with some items disabled.
-///
-/// Shows all options but only allows selecting items at `selectable_indices`.
-/// Disabled items are shown dimmed and cannot be navigated to.
-/// Returns `Some(index)` if an item was selected, `None` if cancelled.
-pub fn select_from_list_filtered<T: ToString>(
-    prompt: &str,
-    options: &[T],
-    selectable_indices: &[usize],
-) -> Result<Option<usize>> {
-    tui_select_filtered(prompt, options, selectable_indices)
+/// Formats an item as columns: ID | Status (optional) | Title | Labels | Category
+pub fn item_row(item: &Item, category: Option<&str>, shows_status: bool) -> String {
+    let status = item.status().to_string();
+    format_row(
+        item.id(),
+        shows_status.then_some(&status),
+        item.title(),
+        &item.labels().join(", "),
+        category.unwrap_or_default(),
+    )
 }
 
-/// Interactive selection with a header row.
-///
-/// The header is displayed above the list items to label columns.
-/// Returns `Some(index)` if an item was selected, `None` if cancelled.
-pub fn select_from_list_with_header<T: ToString>(
-    prompt: &str,
-    header: &str,
-    options: &[T],
-) -> Result<Option<usize>> {
-    tui_select_with_header(prompt, header, options)
+fn format_row(id: &str, status: Option<&str>, title: &str, labels: &str, category: &str) -> String {
+    let status = status.map_or_else(String::new, |s| format!(" {s:>UI_COL_STATUS_WIDTH$}"));
+    // Not with a format width, which counts characters: CJK and emoji take two columns
+    let title = pad_to_width(
+        &truncate(title, UI_TITLE_TRUNCATE_LEN),
+        UI_TITLE_TRUNCATE_LEN,
+    );
+    let labels = pad_to_width(
+        &truncate(labels, UI_LABELS_TRUNCATE_LEN),
+        UI_LABELS_TRUNCATE_LEN,
+    );
+    format!("{id:<UI_COL_ID_WIDTH$}{status}  {title}  {labels}  {category}")
 }
 
-/// Interactive selection for items - returns index.
+/// Interactive selection of an item, shown as columns.
 ///
-/// Formats items as columns: ID | Status | Title | Labels | Category
-/// Works with both `&[Item]` and `&[&Item]` via `AsRef<Item>`.
 /// Returns `Some(index)` if an item was selected, `None` if cancelled.
 pub fn select_item<T: AsRef<Item>>(
     prompt: &str,
     items: &[T],
     config: &Config,
+    shows_status: bool,
 ) -> Result<Option<usize>> {
-    let header = format!(
-        "{:<id_w$} {:>status_w$}  {:<title_w$}  {:<labels_w$}  {}",
-        "ID",
-        "Status",
-        "Title",
-        "Labels",
-        "Category",
-        id_w = UI_COL_ID_WIDTH,
-        status_w = UI_COL_STATUS_WIDTH,
-        title_w = UI_TITLE_TRUNCATE_LEN,
-        labels_w = UI_LABELS_TRUNCATE_LEN,
-    );
-
     let options: Vec<String> = items
         .iter()
         .map(|item| {
             let item = item.as_ref();
-            let status = match item.status() {
-                Status::Open => "open",
-                Status::Closed => "closed",
-                Status::Template => "template",
-            };
-            let labels = truncate(&item.labels().join(", "), UI_LABELS_TRUNCATE_LEN);
-            let category_opt = item
-                .path
-                .as_ref()
-                .and_then(|p| storage::derive_category(config, p));
-            let category = category_opt.as_deref().unwrap_or("");
-            let title = truncate(item.title(), UI_TITLE_TRUNCATE_LEN);
-            // Use display-width-aware padding for proper alignment with CJK/emoji
-            format!(
-                "{:<id_w$} {:>status_w$}  {}  {}  {}",
-                item.id(),
-                status,
-                pad_to_width(&title, UI_TITLE_TRUNCATE_LEN),
-                pad_to_width(&labels, UI_LABELS_TRUNCATE_LEN),
-                category,
-                id_w = UI_COL_ID_WIDTH,
-                status_w = UI_COL_STATUS_WIDTH,
-            )
+            let category = storage::item_category(config, item);
+            item_row(item, category.as_deref(), shows_status)
         })
         .collect();
 
-    select_from_list_with_header(prompt, &header, &options)
-}
-
-/// Interactive item selection with action popup.
-///
-/// Shows items in a list and when an item is selected, shows a popup menu
-/// with actions (View, Edit, Close/Reopen, Delete).
-/// Returns the selected action, or `Ok(None)` if cancelled.
-pub fn select_item_with_actions<T: AsRef<Item>>(
-    prompt: &str,
-    items: &[T],
-    config: &Config,
-    available_labels: Vec<String>,
-    available_categories: Vec<String>,
-) -> Result<Option<ItemAction>> {
-    tui_select_item_with_actions(
-        prompt,
-        items,
-        config,
-        available_labels,
-        available_categories,
-    )
-}
-
-/// Show a confirmation dialog.
-///
-/// Returns `Ok(Some(true))` if confirmed, `Ok(Some(false))` if declined,
-/// or `Ok(None)` if cancelled (Esc/Ctrl+C).
-pub fn confirm(message: &str) -> Result<Option<bool>> {
-    tui_confirm(message)
+    select_from_list_with_header(prompt, &item_header(shows_status), &options)
 }
 
 /// Opens an item in the editor and prints its relative path.
 pub fn open_item_in_editor(item: &Item, config: &Config) -> Result<()> {
     let path = item.path.as_ref().context("Item has no path")?;
     println!("{}", config.relative_path(path).display());
-    editor::open(path, config).context("Failed to open editor")
+    editor::open(path, config)
 }
 
 // =============================================================================
-// Success Messages
+// Output
 // =============================================================================
+
+/// Prints lines of data.
+///
+/// Fails if the output is closed early, like by `head`, where `println!` would panic.
+pub fn print_lines<T: Display>(lines: impl IntoIterator<Item = T>) -> Result<()> {
+    let mut stdout = BufWriter::new(std::io::stdout().lock());
+    for line in lines {
+        writeln!(stdout, "{line}")?;
+    }
+    stdout.flush()?;
+    Ok(())
+}
+
+/// Prints the relative paths of items, one per line.
+pub fn print_paths(items: &[Item], config: &Config) -> Result<()> {
+    print_lines(
+        items
+            .iter()
+            .filter_map(|item| item.path.as_ref())
+            .map(|path| config.relative_path(path).display().to_string()),
+    )
+}
 
 /// Prints a success message with an item path.
 ///
@@ -266,6 +180,11 @@ pub fn print_success(verb: &str, config: &Config, path: &Path) {
     );
 }
 
+/// Prints that the user left a screen without completing it.
+pub fn print_cancelled() {
+    println!("{}", "Cancelled.".dimmed());
+}
+
 /// Prints warnings with yellow prefix.
 pub fn print_warnings(warnings: &[String]) {
     for warning in warnings {
@@ -277,12 +196,7 @@ pub fn print_warnings(warnings: &[String]) {
 // Attachment Processing
 // =============================================================================
 
-/// Processes attachments and prints results.
-///
-/// This is a shared utility for `new` and `attach` commands that handles:
-/// - Processing each attachment source (files are copied to `.attachments/` sibling dir)
-/// - Printing colored output for each result
-/// - Saving the updated item
+/// Adds attachments to an item, prints the result of each one and saves the item.
 ///
 /// Returns the number of successfully added attachments.
 pub fn process_and_save_attachments(
@@ -290,33 +204,37 @@ pub fn process_and_save_attachments(
     path: &Path,
     sources: &[String],
 ) -> Result<usize> {
-    use crate::storage;
+    let count = item.attachments().len();
 
-    // Set path so attachment_dir() works
-    item.path = Some(path.to_path_buf());
+    // If the item can't be saved, no files may be copied
+    item.save(path)?;
 
-    let mut added_count = 0;
-
-    for source in sources {
+    let result = sources.iter().try_for_each(|source| {
         match storage::process_attachment(source, item, path)? {
-            AttachmentResult::UrlAdded(url) => {
-                println!("  {} {}", "+".green(), url);
-                added_count += 1;
-            }
+            AttachmentResult::UrlAdded(url) => print_added_attachment(&url, None),
             AttachmentResult::FileCopied { original, new_name } => {
-                println!("  {} {} -> {}", "+".green(), original, new_name);
-                added_count += 1;
+                print_added_attachment(&original, Some(&new_name));
             }
             AttachmentResult::FileNotFound(p) => {
                 eprintln!("  {} File not found: {}", "!".yellow(), p);
             }
         }
-    }
+        anyhow::Ok(())
+    });
 
-    // Save updated item with attachments
+    // Also if one of them failed: the files of the previous ones are already copied
     item.save(path)?;
+    result?;
 
-    Ok(added_count)
+    Ok(item.attachments().len() - count)
+}
+
+/// Prints an attachment that was added, with its new name if it's a file.
+pub fn print_added_attachment(source: &str, new_name: Option<&str>) {
+    match new_name {
+        Some(new_name) => println!("  {} {} -> {}", "+".green(), source, new_name),
+        None => println!("  {} {}", "+".green(), source),
+    }
 }
 
 // =============================================================================
@@ -328,13 +246,10 @@ pub fn process_and_save_attachments(
 /// Uses Unicode display width (accounts for wide CJK characters and emojis)
 /// rather than character count for proper terminal column alignment.
 pub fn truncate(s: &str, max_width: usize) -> String {
-    use unicode_width::UnicodeWidthChar;
-
     let display_width = s.width();
     if display_width <= max_width {
         s.to_string()
     } else {
-        // Find the position where we need to truncate (leaving room for ellipsis)
         let target_width = max_width.saturating_sub(1); // Reserve 1 column for '…'
         let mut current_width = 0;
         let mut byte_index = 0;
@@ -369,6 +284,21 @@ pub fn pad_to_width(s: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_interactive_flags_override_config() {
+        let resolve = |interactive, no_interactive, config| {
+            InteractiveArgs {
+                interactive,
+                no_interactive,
+            }
+            .resolve(config)
+        };
+        assert!(resolve(false, false, true));
+        assert!(!resolve(false, false, false));
+        assert!(resolve(true, false, false));
+        assert!(!resolve(false, true, true));
+    }
 
     // ==========================================================================
     // Truncate Tests (display width based)

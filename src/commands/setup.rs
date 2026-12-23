@@ -6,31 +6,24 @@
 //! Licensed under the MIT License.
 
 use std::{
-    env,
-    fs::{self, File},
-    io::Write,
+    env, fs,
     path::{Path, PathBuf},
 };
 
-use crate::ui::select_from_list;
-
 use anyhow::{Context, Result};
+use clap::Command;
 use clap_complete::Shell;
 use owo_colors::OwoColorize;
 
-use clap::Command;
-
-use crate::{
-    config::GlobalConfig,
-    constants::{
-        BASHRC_FILE, BASH_COMPLETIONS_DIR, BASH_COMPLETION_FILE, BASH_PROFILE_FILE,
-        ELVISH_COMPLETIONS_DIR, ELVISH_COMPLETION_FILE, FISH_COMPLETIONS_DIR, FISH_COMPLETION_FILE,
-        POWERSHELL_CONFIG_DIR_UNIX, POWERSHELL_CONFIG_DIR_WINDOWS, POWERSHELL_PROFILE_FILE,
-        ZSHRC_FILE, ZSH_COMPLETIONS_DIR, ZSH_COMPLETION_FILE,
-    },
-};
-
 use super::completions::generate_to_string;
+use crate::{
+    config::{home_dir, GlobalConfig},
+    constants::{
+        BASH_COMPLETIONS_DIR, BASH_COMPLETION_FILE, ELVISH_COMPLETIONS_DIR, ELVISH_COMPLETION_FILE,
+        FISH_COMPLETIONS_DIR, FISH_COMPLETION_FILE, ZSH_COMPLETIONS_DIR, ZSH_COMPLETION_FILE,
+    },
+    ui::select_from_list,
+};
 
 /// Executes the setup command.
 ///
@@ -39,10 +32,7 @@ use super::completions::generate_to_string;
 pub fn execute(cmd: &mut Command, shell_override: Option<Shell>) -> Result<()> {
     eprintln!("{}\n", "Setting up queuestack...".bold());
 
-    // Step 1: Ensure global config exists
     setup_global_config()?;
-
-    // Step 2: Install shell completions for detected shell
     setup_completions(cmd, shell_override)?;
 
     eprintln!("\n{} Setup complete!", "✓".green().bold());
@@ -52,16 +42,13 @@ pub fn execute(cmd: &mut Command, shell_override: Option<Shell>) -> Result<()> {
 
 /// Creates or updates the global config file
 fn setup_global_config() -> Result<()> {
-    let path = GlobalConfig::path()
-        .ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?;
+    let path = GlobalConfig::path()?;
 
-    if !path.exists() {
-        GlobalConfig::create_default_if_missing()?;
+    if GlobalConfig::create_default_if_missing()? {
         eprintln!("{} Created global config: {}", "✓".green(), path.display());
         return Ok(());
     }
 
-    // Config exists - validate and update if needed
     eprintln!("Checking global config: {}", path.display());
     let validation = GlobalConfig::update_if_needed()?;
 
@@ -89,141 +76,73 @@ fn setup_global_config() -> Result<()> {
 /// fails or the shell is unrecognized, prompts the user interactively.
 /// Returns `None` if the user cancels the selection.
 fn detect_or_prompt_shell() -> Result<Option<Shell>> {
-    // Try $SHELL environment variable (user's configured login shell)
-    if let Ok(shell_path) = env::var("SHELL") {
-        let name = shell_path.rsplit('/').next().unwrap_or(&shell_path);
-        // Handle login shell prefix (e.g., "-zsh")
-        let name = name.strip_prefix('-').unwrap_or(name);
+    let shell_path = env::var("SHELL").unwrap_or_default();
+    let name = shell_path.rsplit('/').next().unwrap_or_default();
 
-        if let Some(shell) = match name {
-            "zsh" => Some(Shell::Zsh),
-            "bash" => Some(Shell::Bash),
-            "fish" => Some(Shell::Fish),
-            "elvish" => Some(Shell::Elvish),
-            "powershell" | "pwsh" => Some(Shell::PowerShell),
-            _ => None,
-        } {
-            return Ok(Some(shell));
-        }
+    // A login shell can have a prefix (e.g., "-zsh")
+    match name.strip_prefix('-').unwrap_or(name) {
+        "zsh" => Ok(Some(Shell::Zsh)),
+        "bash" => Ok(Some(Shell::Bash)),
+        "fish" => Ok(Some(Shell::Fish)),
+        "elvish" => Ok(Some(Shell::Elvish)),
+        "powershell" | "pwsh" => Ok(Some(Shell::PowerShell)),
+        _ => prompt_shell_selection(),
     }
-
-    // Detection failed, prompt interactively
-    prompt_shell_selection()
 }
 
 /// Prompts the user to select their shell interactively.
 /// Returns `None` if the user cancels the selection.
 fn prompt_shell_selection() -> Result<Option<Shell>> {
-    let shells = ["zsh", "bash", "fish", "elvish", "powershell"];
+    let shells = [
+        Shell::Zsh,
+        Shell::Bash,
+        Shell::Fish,
+        Shell::Elvish,
+        Shell::PowerShell,
+    ];
+    let selection = select_from_list("Which shell do you use?", &shells)?;
+    Ok(selection.map(|index| shells[index]))
+}
 
-    let Some(selection) = select_from_list("Which shell do you use?", &shells)? else {
-        return Ok(None); // User cancelled
+/// Returns the completion file path for shells that have a directory for them
+fn get_completion_path(shell: Shell) -> Result<Option<PathBuf>> {
+    let (dir, file) = match shell {
+        Shell::Zsh => (ZSH_COMPLETIONS_DIR, ZSH_COMPLETION_FILE),
+        Shell::Bash => (BASH_COMPLETIONS_DIR, BASH_COMPLETION_FILE),
+        Shell::Fish => (FISH_COMPLETIONS_DIR, FISH_COMPLETION_FILE),
+        Shell::Elvish => (ELVISH_COMPLETIONS_DIR, ELVISH_COMPLETION_FILE),
+        _ => return Ok(None),
     };
-
-    Ok(Some(match selection {
-        0 => Shell::Zsh,
-        1 => Shell::Bash,
-        2 => Shell::Fish,
-        3 => Shell::Elvish,
-        4 => Shell::PowerShell,
-        _ => unreachable!(),
-    }))
-}
-
-/// Returns the completion file path for each shell
-fn get_completion_path(shell: Shell) -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
-
-    match shell {
-        Shell::Zsh => Some(home.join(ZSH_COMPLETIONS_DIR).join(ZSH_COMPLETION_FILE)),
-        Shell::Bash => Some(home.join(BASH_COMPLETIONS_DIR).join(BASH_COMPLETION_FILE)),
-        Shell::Fish => Some(home.join(FISH_COMPLETIONS_DIR).join(FISH_COMPLETION_FILE)),
-        Shell::Elvish => Some(
-            home.join(ELVISH_COMPLETIONS_DIR)
-                .join(ELVISH_COMPLETION_FILE),
-        ),
-        // PowerShell doesn't have a standard auto-load directory
-        _ => None,
-    }
-}
-
-/// Returns shell rc file path for shells that need manual sourcing
-fn get_rc_file_path(shell: Shell) -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
-
-    match shell {
-        Shell::Zsh => Some(home.join(ZSHRC_FILE)),
-        Shell::Bash => {
-            // Prefer .bashrc, fall back to .bash_profile
-            let bashrc = home.join(BASHRC_FILE);
-            if bashrc.exists() {
-                Some(bashrc)
-            } else {
-                Some(home.join(BASH_PROFILE_FILE))
-            }
-        }
-        Shell::PowerShell => {
-            if cfg!(windows) {
-                Some(
-                    home.join(POWERSHELL_CONFIG_DIR_WINDOWS)
-                        .join(POWERSHELL_PROFILE_FILE),
-                )
-            } else {
-                Some(
-                    home.join(POWERSHELL_CONFIG_DIR_UNIX)
-                        .join(POWERSHELL_PROFILE_FILE),
-                )
-            }
-        }
-        _ => None,
-    }
+    Ok(Some(home_dir()?.join(dir).join(file)))
 }
 
 /// Sets up shell completions for the specified or detected shell.
 fn setup_completions(cmd: &mut Command, shell_override: Option<Shell>) -> Result<()> {
-    let shell = if let Some(s) = shell_override {
-        s
-    } else {
-        let Some(s) = detect_or_prompt_shell()? else {
-            return Ok(()); // User cancelled
-        };
-        s
+    let shell = match shell_override {
+        Some(shell) => shell,
+        None => match detect_or_prompt_shell()? {
+            Some(shell) => shell,
+            None => return Ok(()),
+        },
     };
 
-    // Generate completions
-    let completions = generate_to_string(shell, cmd);
-
-    // Get installation path
-    let Some(install_path) = get_completion_path(shell) else {
-        // No auto-install path, just print instructions
+    let Some(install_path) = get_completion_path(shell)? else {
         print_manual_instructions(shell);
         return Ok(());
     };
 
-    // Create parent directories
     if let Some(parent) = install_path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create directory: {}", parent.display()))?;
     }
-
-    // Write completions file
-    let mut file = File::create(&install_path).with_context(|| {
-        format!(
-            "Failed to create completions file: {}",
-            install_path.display()
-        )
-    })?;
-    file.write_all(completions.as_bytes())
+    fs::write(&install_path, generate_to_string(shell, cmd))
         .with_context(|| format!("Failed to write completions: {}", install_path.display()))?;
 
     eprintln!(
-        "{} Installed {} completions: {}",
+        "{} Installed {shell} completions: {}",
         "✓".green(),
-        format!("{shell:?}").to_lowercase(),
         install_path.display()
     );
-
-    // Print any additional setup instructions
     print_activation_instructions(shell, &install_path);
 
     Ok(())
@@ -233,14 +152,7 @@ fn setup_completions(cmd: &mut Command, shell_override: Option<Shell>) -> Result
 fn print_activation_instructions(shell: Shell, install_path: &Path) {
     match shell {
         Shell::Zsh => {
-            let rc_path = get_rc_file_path(shell);
-            eprintln!(
-                "\n  {} To enable completions, add to {}:",
-                "→".cyan(),
-                rc_path
-                    .as_ref()
-                    .map_or_else(|| "~/.zshrc".to_string(), |p| p.display().to_string())
-            );
+            eprintln!("\n  {} To enable completions, add to ~/.zshrc:", "→".cyan());
             eprintln!(
                 "    {}",
                 r"fpath=(~/.zfunc $fpath) && autoload -Uz compinit && compinit".dimmed()
@@ -251,7 +163,6 @@ fn print_activation_instructions(shell: Shell, install_path: &Path) {
             );
         }
         Shell::Bash => {
-            // bash-completion usually auto-loads from this directory
             eprintln!(
                 "\n  {} Completions installed. If not auto-loaded, add to ~/.bashrc:",
                 "→".cyan(),
@@ -262,7 +173,6 @@ fn print_activation_instructions(shell: Shell, install_path: &Path) {
             );
         }
         Shell::Fish => {
-            // Fish auto-loads completions
             eprintln!(
                 "\n  {} Completions will be loaded automatically on next shell start.",
                 "→".cyan(),
@@ -278,15 +188,11 @@ fn print_activation_instructions(shell: Shell, install_path: &Path) {
 
 /// Prints instructions for shells without auto-install
 fn print_manual_instructions(shell: Shell) {
-    eprintln!("\n  {} Manual setup required for {:?}", "→".cyan(), shell);
+    eprintln!("\n  {} Manual setup required for {shell}", "→".cyan());
 
     match shell {
         Shell::PowerShell => {
-            eprintln!(
-                "    Add to your PowerShell profile ({}$PROFILE{}):",
-                "$".dimmed(),
-                "".dimmed()
-            );
+            eprintln!("    Add to your PowerShell profile ($PROFILE):");
             eprintln!(
                 "    {}",
                 "Invoke-Expression (& qs completions powershell | Out-String)".dimmed()
@@ -296,7 +202,7 @@ fn print_manual_instructions(shell: Shell) {
             eprintln!(
                 "    Run: {} {} > <completions-file>",
                 "qs completions".green(),
-                format!("{shell:?}").to_lowercase().cyan()
+                shell.cyan()
             );
         }
     }

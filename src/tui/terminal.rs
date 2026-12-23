@@ -1,7 +1,9 @@
-//! Terminal setup and teardown with RAII guard.
+//! # Terminal
 //!
-//! Ensures the terminal is always restored to its original state,
-//! even on panic.
+//! Terminal setup and teardown with a guard that restores the original state, even on panic.
+//!
+//! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
+//! Licensed under the MIT License.
 
 use std::io::{self, Stdout};
 
@@ -17,6 +19,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 ///
 /// Enters raw mode and alternate screen on creation.
 /// Restores terminal on drop, even during panic.
+#[derive(Debug)]
 pub struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<Stdout>>,
 }
@@ -24,26 +27,32 @@ pub struct TerminalGuard {
 impl TerminalGuard {
     /// Create a new terminal guard, entering raw mode and alternate screen.
     pub fn new() -> Result<Self> {
+        Self::enter().inspect_err(|_| restore())
+    }
+
+    fn enter() -> Result<Self> {
         enable_raw_mode()?;
-        let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
+        execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
 
-        let backend = CrosstermBackend::new(stdout);
-        let terminal = Terminal::new(backend)?;
-
-        Ok(Self { terminal })
+        Ok(Self {
+            terminal: Terminal::new(CrosstermBackend::new(io::stdout()))?,
+        })
     }
 
     /// Get mutable reference to the terminal.
-    pub fn terminal(&mut self) -> &mut Terminal<CrosstermBackend<Stdout>> {
+    pub const fn terminal(&mut self) -> &mut Terminal<CrosstermBackend<Stdout>> {
         &mut self.terminal
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        // Best effort cleanup - ignore errors during drop
-        let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen);
+        restore();
     }
+}
+
+/// Best effort cleanup, as there is nobody to handle errors
+fn restore() {
+    let _ = disable_raw_mode();
+    let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen);
 }

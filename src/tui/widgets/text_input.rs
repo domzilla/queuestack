@@ -1,6 +1,9 @@
-//! Single-line text input widget.
+//! # Text Input
 //!
-//! Fully supports UTF-8 input including multi-byte characters.
+//! Single-line text input widget. Fully supports UTF-8 input including multi-byte characters.
+//!
+//! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
+//! Licensed under the MIT License.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -10,6 +13,9 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Widget},
 };
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::border_style;
 
 /// Single-line text input with cursor.
 ///
@@ -44,13 +50,6 @@ impl TextInput {
         self
     }
 
-    /// Set the label (title) for this input.
-    #[must_use]
-    pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        self.label = label.into();
-        self
-    }
-
     /// Set a warning message shown after the label in yellow.
     #[must_use]
     pub fn with_warning(mut self, warning: impl Into<String>) -> Self {
@@ -64,7 +63,7 @@ impl TextInput {
     }
 
     /// Check if the input is empty.
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.content.is_empty()
     }
 
@@ -86,7 +85,6 @@ impl TextInput {
     /// Used for paste operations. Multi-line content is flattened
     /// (newlines replaced with spaces) since this is a single-line input.
     pub fn insert_text(&mut self, text: &str) {
-        // Flatten to single line - replace newlines with spaces
         let flattened: String = text
             .chars()
             .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
@@ -98,73 +96,43 @@ impl TextInput {
     }
 
     /// Handle a key event.
-    ///
-    /// Returns `true` if the event was handled.
-    pub fn handle_key(&mut self, key: KeyEvent) -> bool {
+    pub fn handle_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Char(c) => {
-                // Handle Ctrl+key combinations first
-                if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    match c {
-                        'u' => {
-                            // Ctrl+U: Clear line
-                            self.content.clear();
-                            self.cursor = 0;
-                            return true;
-                        }
-                        'w' => {
-                            // Ctrl+W: Delete word backward
-                            while self.cursor > 0 && self.char_at(self.cursor - 1) == Some(' ') {
-                                self.delete_char_before_cursor();
-                            }
-                            while self.cursor > 0 && self.char_at(self.cursor - 1) != Some(' ') {
-                                self.delete_char_before_cursor();
-                            }
-                            return true;
-                        }
-                        _ => return false, // Let other Ctrl combinations bubble up
-                    }
+            KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => match c {
+                'u' => {
+                    self.content.clear();
+                    self.cursor = 0;
                 }
-                // Regular character input
+                'w' => self.delete_word_before_cursor(),
+                _ => {}
+            },
+            KeyCode::Char(c) => {
                 let byte_idx = self.cursor_byte_index();
                 self.content.insert(byte_idx, c);
                 self.cursor += 1;
-                true
             }
-            KeyCode::Backspace => {
-                if self.cursor > 0 {
-                    self.delete_char_before_cursor();
-                }
-                true
-            }
+            KeyCode::Backspace => self.delete_char_before_cursor(),
             KeyCode::Delete => {
                 if self.cursor < self.char_count() {
                     let byte_idx = self.cursor_byte_index();
                     self.content.remove(byte_idx);
                 }
-                true
             }
-            KeyCode::Left => {
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                }
-                true
-            }
-            KeyCode::Right => {
-                if self.cursor < self.char_count() {
-                    self.cursor += 1;
-                }
-                true
-            }
-            KeyCode::Home => {
-                self.cursor = 0;
-                true
-            }
-            KeyCode::End => {
-                self.cursor = self.char_count();
-                true
-            }
-            _ => false,
+            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Right => self.cursor = (self.cursor + 1).min(self.char_count()),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.char_count(),
+            _ => {}
+        }
+    }
+
+    /// Deletes spaces before the cursor, then the word before them.
+    fn delete_word_before_cursor(&mut self) {
+        while self.cursor > 0 && self.char_at(self.cursor - 1) == Some(' ') {
+            self.delete_char_before_cursor();
+        }
+        while self.cursor > 0 && self.char_at(self.cursor - 1) != Some(' ') {
+            self.delete_char_before_cursor();
         }
     }
 
@@ -184,13 +152,6 @@ impl TextInput {
 
     /// Render the widget.
     pub fn render(&self, area: Rect, buf: &mut Buffer, focused: bool) {
-        let border_style = if focused {
-            Style::default().fg(Color::Cyan)
-        } else {
-            Style::default().fg(Color::DarkGray)
-        };
-
-        // Build title with optional warning in yellow
         let title = self.warning.as_ref().map_or_else(
             || Line::from(format!(" {} ", self.label)),
             |warning| {
@@ -204,13 +165,12 @@ impl TextInput {
 
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(border_style)
+            .border_style(border_style(focused))
             .title(title);
 
         let inner = block.inner(area);
         block.render(area, buf);
 
-        // Render content with cursor
         if focused {
             let byte_idx = self.cursor_byte_index();
             let (before, after) = self.content.split_at(byte_idx);
@@ -229,7 +189,12 @@ impl TextInput {
                 Span::raw(after_cursor),
             ]);
 
-            Paragraph::new(line).render(inner, buf);
+            // Scroll as far as needed to show the cursor, which can be a wide character
+            let cursor_end = before.width() + cursor_char.width().unwrap_or(1).max(1);
+            let scroll = cursor_end.saturating_sub(usize::from(inner.width));
+            Paragraph::new(line)
+                .scroll((0, u16::try_from(scroll).unwrap_or(u16::MAX)))
+                .render(inner, buf);
         } else {
             Paragraph::new(self.content.as_str()).render(inner, buf);
         }
@@ -239,7 +204,6 @@ impl TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -307,5 +271,29 @@ mod tests {
         input.handle_key(key(KeyCode::Right)); // After 'a'
         input.handle_key(key(KeyCode::Delete)); // Delete '日'
         assert_eq!(input.content(), "ab");
+    }
+
+    #[test]
+    fn test_ctrl_w_deletes_word() {
+        let mut input = TextInput::new("Test").with_initial("one zwei  ");
+        input.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(input.content(), "one ");
+    }
+
+    #[test]
+    fn test_long_content_scrolls_to_cursor() {
+        let area = Rect::new(0, 0, 7, 3);
+        let visible = |input: &TextInput| {
+            let mut buf = Buffer::empty(area);
+            input.render(area, &mut buf, true);
+            (1..6)
+                .map(|x| buf[(x, 1)].symbol().to_string())
+                .collect::<String>()
+        };
+
+        let mut input = TextInput::new("").with_initial("abcdefgh");
+        assert_eq!(visible(&input), "efgh ");
+        input.handle_key(key(KeyCode::Home));
+        assert_eq!(visible(&input), "abcde");
     }
 }

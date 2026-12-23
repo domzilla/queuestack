@@ -23,10 +23,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Run tests
-        run: cargo test --release
+        run: cargo test --release --locked
 
       - name: Get version
         id: version
