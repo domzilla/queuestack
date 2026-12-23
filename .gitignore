@@ -18,4 +18,3 @@ Cargo.lock
 # queuestack
 /.queuestack
 /queuestack/
-/queuestack-testdata
