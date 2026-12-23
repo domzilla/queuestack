@@ -25,6 +25,23 @@ cargo fmt --check && cargo clippy -- -D warnings && cargo build && cargo test
 
 To bypass temporarily (not recommended): `git commit --no-verify`
 
+## Testing (MANDATORY)
+Automated tests go through `TestEnv` (`tests/common/mod.rs`), which redirects both the project and the global config to temp dirs.
+
+**NEVER** test with real `qs` items or the user's global config when running the binary (CLI or TUI):
+- Use the dev build, `target/debug/qs`. The installed `qs` is only for tracking this repo's own items.
+- Create scratch projects with `qs init` in a temp dir, outside of any repo. `qs` searches parent directories for a `.queuestack` file, so in a subdirectory of a real project it changes that project's items.
+- Always set `HOME` to a temp dir, for that command only. Otherwise `qs` reads the user's `~/.config/queuestack/config`, and `qs setup` rewrites it along with the installed shell completions.
+  ```bash
+  QS="$PWD/target/debug/qs"
+  DIR=$(mktemp -d)
+  mkdir -p "$DIR/home/.config/queuestack" "$DIR/project"
+  echo 'user_name = "Test"' > "$DIR/home/.config/queuestack/config"
+  cd "$DIR/project" && HOME="$DIR/home" "$QS" init
+  ```
+- If a test needs a git remote, use a local bare repo in the temp dir, never a real remote.
+- Afterwards, end any `tmux` sessions you started and remove the temp dirs.
+
 ## Key Files
 - Entry point: `src/main.rs`
 - Library root: `src/lib.rs`
