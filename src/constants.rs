@@ -55,6 +55,15 @@ pub const NO_LABELS_MESSAGE: &str = "No labels found.";
 /// Printed by `list --categories` if there are no items.
 pub const NO_CATEGORIES_MESSAGE: &str = "No categories found.";
 
+/// Printed by `list --attachments` if the item has none.
+pub const NO_ATTACHMENTS_MESSAGE: &str = "No attachments.";
+
+/// Printed by `list --templates` if there are no matching templates.
+pub const NO_TEMPLATES_MESSAGE: &str = "No templates found.";
+
+/// Start of the error of `search` if there are no matching items, followed by the query.
+pub const NO_MATCHES_MESSAGE: &str = "No items found matching";
+
 // =============================================================================
 // File System
 // =============================================================================
@@ -82,6 +91,8 @@ pub const GLOBAL_CONFIG_FILENAME: &str = "config";
 // =============================================================================
 
 /// Directory of the mirrors of the upstream (inside the git directory).
+///
+/// The Mac app parses the paths in it: `<mirrors>/<commit>/<name>/…`.
 pub const MIRROR_DIR: &str = "queuestack/remote";
 
 /// Timeout for fetching. Has to be shorter than the minute between automatic fetches.

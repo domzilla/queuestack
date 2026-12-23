@@ -74,7 +74,7 @@ impl InteractiveArgs {
     /// Checks if screens may be shown that the user asked for by leaving out an argument.
     ///
     /// The config doesn't matter, as there is no other way to go on.
-    pub fn allows_wizard(self) -> bool {
+    pub fn is_wizard_allowed(self) -> bool {
         !self.no_interactive && std::io::stdout().is_terminal()
     }
 }
@@ -83,18 +83,25 @@ impl InteractiveArgs {
 // Item Table
 // =============================================================================
 
+/// Whether a list has a column for the status. Without one, all items have the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusColumn {
+    Shown,
+    Hidden,
+}
+
 /// The columns of a list: ID | Status (optional) | Remote (optional) | Title | Labels | Category
 #[derive(Debug, Clone, Copy)]
 pub struct ItemColumns {
-    shows_status: bool,
+    status: StatusColumn,
     shows_remote: bool,
 }
 
 impl ItemColumns {
     /// Creates the columns for the given items. `Remote` is left out if it would be empty.
-    pub fn new<T: Borrow<ListedItem>>(items: &[T], shows_status: bool) -> Self {
+    pub fn new<T: Borrow<ListedItem>>(items: &[T], status: StatusColumn) -> Self {
         Self {
-            shows_status,
+            status,
             shows_remote: items
                 .iter()
                 .any(|item| item.borrow().origin != Origin::Local),
@@ -132,7 +139,7 @@ impl ItemColumns {
         labels: &str,
         category: &str,
     ) -> String {
-        let status = if self.shows_status {
+        let status = if self.status == StatusColumn::Shown {
             format!(" {status:>UI_COL_STATUS_WIDTH$}")
         } else {
             String::new()
@@ -162,9 +169,9 @@ pub fn select_item<T: Borrow<ListedItem>>(
     prompt: &str,
     items: &[T],
     config: &Config,
-    shows_status: bool,
+    status: StatusColumn,
 ) -> Result<Option<usize>> {
-    let columns = ItemColumns::new(items, shows_status);
+    let columns = ItemColumns::new(items, status);
     let options: Vec<String> = items
         .iter()
         .map(|item| {
@@ -204,16 +211,6 @@ pub fn print_lines<T: Display>(lines: impl IntoIterator<Item = T>) -> Result<()>
     Ok(())
 }
 
-/// Prints the relative paths of items, one per line.
-pub fn print_paths<T: AsRef<Item>>(items: &[T], config: &Config) -> Result<()> {
-    print_lines(
-        items
-            .iter()
-            .filter_map(|item| item.as_ref().path.as_ref())
-            .map(|path| config.relative_path(path).display().to_string()),
-    )
-}
-
 /// Prints a success message with an item path.
 ///
 /// Format: `✓ {verb} item: {relative_path}`
@@ -251,26 +248,15 @@ pub fn process_and_save_attachments(
     sources: &[String],
 ) -> Result<usize> {
     let count = item.attachments().len();
-
-    // If the item can't be saved, no files may be copied
-    item.save(path)?;
-
-    let result = sources.iter().try_for_each(|source| {
-        match storage::process_attachment(source, item, path)? {
-            AttachmentResult::UrlAdded(url) => print_added_attachment(&url, None),
-            AttachmentResult::FileCopied { original, new_name } => {
-                print_added_attachment(&original, Some(&new_name));
-            }
-            AttachmentResult::FileNotFound(p) => {
-                eprintln!("  {} File not found: {}", "!".yellow(), p);
-            }
+    storage::add_attachments(item, path, sources, |_, result| match result {
+        AttachmentResult::UrlAdded(url) => print_added_attachment(&url, None),
+        AttachmentResult::FileCopied { original, new_name } => {
+            print_added_attachment(&original, Some(&new_name));
         }
-        anyhow::Ok(())
-    });
-
-    // Also if one of them failed: the files of the previous ones are already copied
-    item.save(path)?;
-    result?;
+        AttachmentResult::FileNotFound(p) => {
+            eprintln!("  {} File not found: {}", "!".yellow(), p);
+        }
+    })?;
 
     Ok(item.attachments().len() - count)
 }

@@ -8,39 +8,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `list --remote` and `search --remote` show items that were pushed by others, but not pulled yet. With `--closed`, they also show items that were closed on the remote, but are still open locally.
-- `--fetch` updates the remote items first, without ever asking for credentials. Run `qs setup` again to complete the new options in your shell.
-- Interactive lists and `search` also show items that aren't pulled yet, and mark local items that were closed on the remote.
-- `r` in the item list reloads local and remote items. The list also does this by itself every minute.
+- Added `list --remote` and `search --remote`, which show items that were pushed by others, but not pulled yet. With `--closed`, they also show items that were closed on the remote, but are still open locally.
+- Added `--fetch` to update the remote items first, without ever asking for credentials. Run `qs setup` again to complete the new options in your shell.
+- Added items that aren't pulled yet to interactive lists and `search`, and a mark for local items that were closed on the remote.
+- Added the `r` key and an update every minute to the item list, which reload local and remote items.
 
 ### Changed
-- `close` and `reopen` now refuse templates and items outside of the project.
-- Categories can no longer have the name of the archive or template directory.
-- IDs and dates are written to item files without quotes.
-- Building from source requires Rust 1.88.
+- Made `close` and `reopen` refuse templates and items outside of the project.
+- Disallowed categories with the name of the archive or template directory.
+- Removed the quotes around IDs and dates in item files.
+- Raised the minimum Rust version for building from source to 1.88.
 
 ### Fixed
-- Changing the title now keeps the attachments with the item.
-- Changing the category of a closed item or template no longer moves it to the open items.
-- Items with a custom `id_pattern` or a renamed file can be found by ID.
-- Moving or creating an item and adding an attachment never overwrite an existing file.
-- An item can no longer end up in the archive with an open status if its file can't be written.
-- Fields that queuestack doesn't know are kept when an item is saved. If that's not possible, the item isn't changed.
-- `qs setup` no longer breaks configs whose values contain quotes, and saving the user name keeps the comments.
-- A global config that contains both the old and the new name of the ID pattern can be loaded.
-- Editing an item in the TUI now renames the file, removes attachments, normalizes labels and categories, and skips the editor with `Ctrl+Alt+S`.
-- Editing an item in the TUI keeps changes made to the file in the meantime.
-- The wizard keeps the labels and file attachments of a template, and attachments that were typed but not confirmed with `Enter`.
-- `qs new --no-interactive` never opens the wizard or asks for a name.
-- `list` finds labels and categories no matter how they are spelled, and applies its filters to `--templates`.
-- `update --remove-label` removes labels that were written by hand.
-- Removing an attachment only deletes files in the item's attachment directory.
-- If an attachment can't be copied, the ones added before it and all other changes are kept.
-- Repeated labels are only added once.
-- Long lists and long text in input fields scroll everywhere in the TUI.
-- An empty `$VISUAL` or `$EDITOR` is ignored.
-- `Ctrl+C` works everywhere in the TUI.
-- `qs list` no longer crashes if its output is closed early, like by `head`.
+- Fixed changing the title separating an item from its attachments.
+- Fixed changing the category of a closed item or template moving it to the open items.
+- Fixed items with a custom `id_pattern` or a renamed file not being found by ID.
+- Fixed templates whose slug is a single word not being found by `--from-template`.
+- Fixed an empty `--id` matching the only item of a project.
+- Fixed moving or creating an item and adding an attachment overwriting existing files.
+- Fixed items ending up in the archive with an open status if their file couldn't be written.
+- Fixed saving an item removing fields that queuestack doesn't know.
+- Fixed `qs setup` breaking configs whose values contain quotes, and saving the user name removing the comments.
+- Fixed global configs that contain both the old and the new name of the ID pattern failing to load.
+- Fixed editing an item in the TUI not renaming the file, removing attachments, normalizing labels and categories, or skipping the editor with `Ctrl+Alt+S`.
+- Fixed editing an item in the TUI discarding changes made to the file in the meantime.
+- Fixed the wizard dropping the labels and file attachments of a template, and attachments that were typed but not confirmed with `Enter`.
+- Fixed `qs new --no-interactive` opening the wizard or asking for a name.
+- Fixed `list` only finding labels and categories in their exact spelling, and ignoring its filters with `--templates`.
+- Fixed `update --remove-label` not removing labels that were written by hand.
+- Fixed removing an attachment deleting files outside of the item's attachment directory.
+- Fixed an attachment that couldn't be copied discarding the ones added before it and all other changes.
+- Fixed repeated labels being added more than once.
+- Fixed long lists and long text in input fields not scrolling in parts of the TUI.
+- Fixed an empty `$VISUAL` or `$EDITOR` being used as the editor.
+- Fixed `Ctrl+C` not working everywhere in the TUI.
+- Fixed `qs list` crashing if its output was closed early, like by `head`.
 
 ## [0.5.7] - 2026-02-20
 

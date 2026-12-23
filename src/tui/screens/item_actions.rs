@@ -20,10 +20,10 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::{bordered, prompt_box, select_help};
+use super::{bordered, fetch_schedule::FetchSchedule, prompt_box, select_help};
 use crate::{
     config::Config,
-    constants::{FETCH_INTERVAL, FETCH_TIMEOUT, NO_ITEMS_MESSAGE},
+    constants::{FETCH_TIMEOUT, NO_ITEMS_MESSAGE},
     item::{matches_filter, FilterCriteria, Status},
     storage::{
         self,
@@ -39,7 +39,7 @@ use crate::{
         },
         AppResult, TuiApp,
     },
-    ui::ItemColumns,
+    ui::{ItemColumns, StatusColumn},
 };
 
 /// Actions that can be performed on an item.
@@ -138,13 +138,6 @@ enum ScreenState {
     ShowingFilter { overlay: Box<FilterOverlay> },
 }
 
-/// A running fetch.
-struct ActiveFetch {
-    fetch: BackgroundFetch,
-    /// Whether the user asked for it and wants to know if it fails
-    is_manual: bool,
-}
-
 /// Item selection screen with action popup and filter support.
 struct ItemActionScreen<'a, F> {
     config: &'a Config,
@@ -161,28 +154,31 @@ struct ItemActionScreen<'a, F> {
     list: SelectList,
     prompt: String,
     state: ScreenState,
-    active_fetch: Option<ActiveFetch>,
-    /// When to refresh automatically
-    next_refresh: Instant,
+    fetches: FetchSchedule<'a>,
     /// Message shown until the user refreshes or opens a popup, or a fetch succeeds
     notice: Option<String>,
 }
 
 impl<'a, F: Fn() -> (Vec<ListedItem>, Option<Error>)> ItemActionScreen<'a, F> {
-    fn new(prompt: &str, items: Vec<ListedItem>, config: &'a Config, load: F) -> Self {
+    fn new(
+        prompt: &str,
+        items: Vec<ListedItem>,
+        config: &'a Config,
+        load: F,
+        start_fetch: impl Fn() -> Option<BackgroundFetch> + 'a,
+    ) -> Self {
         let mut screen = Self {
             config,
             load,
             entries: Vec::new(),
-            columns: ItemColumns::new(&items, true),
+            columns: ItemColumns::new(&items, StatusColumn::Shown),
             filtered_indices: Vec::new(),
             criteria: FilterCriteria::default(),
             vocabulary: Vocabulary::default(),
             list: SelectList::new(Vec::<String>::new()),
             prompt: prompt.to_string(),
             state: ScreenState::Browsing,
-            active_fetch: None,
-            next_refresh: Instant::now(),
+            fetches: FetchSchedule::new(Instant::now(), start_fetch),
             notice: None,
         };
         screen.set_items(items);
@@ -195,7 +191,7 @@ impl<'a, F: Fn() -> (Vec<ListedItem>, Option<Error>)> ItemActionScreen<'a, F> {
         let old_target = self.selected_entry().map(Entry::target);
 
         self.vocabulary = Vocabulary::new(self.config, &items);
-        self.columns = ItemColumns::new(&items, true);
+        self.columns = ItemColumns::new(&items, StatusColumn::Shown);
         self.entries = items
             .into_iter()
             .map(|listed| {
@@ -267,29 +263,15 @@ impl<'a, F: Fn() -> (Vec<ListedItem>, Option<Error>)> ItemActionScreen<'a, F> {
             self.notice = None;
         }
         self.reload();
-
-        if let Some(active) = &mut self.active_fetch {
-            active.is_manual |= is_manual;
-        } else {
-            self.next_refresh = Instant::now() + FETCH_INTERVAL;
-            self.active_fetch = BackgroundFetch::start(self.config, FETCH_TIMEOUT)
-                .map(|fetch| ActiveFetch { fetch, is_manual });
-        }
+        self.fetches.request(Instant::now(), is_manual);
     }
 
     /// Pick up the result of a fetch, or start the next one if it's time.
     fn handle_tick(&mut self) {
-        let Some(ActiveFetch { fetch, is_manual }) = &self.active_fetch else {
-            if Instant::now() >= self.next_refresh {
-                self.refresh(false);
-            }
-            return;
-        };
-
-        let is_manual = *is_manual;
-        if let Some(result) = fetch.result() {
-            self.active_fetch = None;
+        if let Some((result, is_manual)) = self.fetches.take_result() {
             self.finish_fetch(result, is_manual);
+        } else if self.fetches.is_due(Instant::now()) {
+            self.refresh(false);
         }
     }
 
@@ -444,7 +426,7 @@ impl<'a, F: Fn() -> (Vec<ListedItem>, Option<Error>)> ItemActionScreen<'a, F> {
             (self.prompt.clone(), Color::Cyan)
         };
         frame.render_widget(prompt_box(&prompt, prompt_color), prompt_area);
-        if self.active_fetch.is_some() {
+        if self.fetches.is_fetching() {
             let fetching = Paragraph::new("Fetching… ").right_aligned();
             let inner = bordered(prompt_color).inner(prompt_area);
             frame.render_widget(fetching.style(Color::DarkGray), inner);
@@ -569,7 +551,14 @@ pub fn select_item_with_actions(
     config: &Config,
     load: impl Fn() -> (Vec<ListedItem>, Option<Error>),
 ) -> Result<Option<ItemAction>> {
-    run(ItemActionScreen::new(prompt, items, config, load))
+    let start_fetch = || BackgroundFetch::start(config, FETCH_TIMEOUT);
+    run(ItemActionScreen::new(
+        prompt,
+        items,
+        config,
+        load,
+        start_fetch,
+    ))
 }
 
 #[cfg(test)]
@@ -577,6 +566,7 @@ mod tests {
     use std::{
         cell::{Cell, RefCell},
         fs,
+        sync::mpsc::{self, Sender},
     };
 
     use anyhow::anyhow;
@@ -599,6 +589,8 @@ mod tests {
         items: RefCell<Vec<ListedItem>>,
         /// Why the remote items can't be loaded
         error: Cell<Option<&'static str>>,
+        /// To end the fetches that were started
+        fetches: RefCell<Vec<Sender<Result<()>>>>,
     }
 
     impl Project {
@@ -620,6 +612,7 @@ mod tests {
                 config,
                 items: RefCell::new(items),
                 error: Cell::new(None),
+                fetches: RefCell::default(),
             }
         }
 
@@ -627,10 +620,16 @@ mod tests {
             &self,
         ) -> ItemActionScreen<'_, impl Fn() -> (Vec<ListedItem>, Option<Error>) + '_> {
             let items = self.items.borrow().clone();
-            ItemActionScreen::new("", items, &self.config, || {
+            let load = || {
                 let error = self.error.get().map(Error::msg);
                 (self.items.borrow().clone(), error)
-            })
+            };
+            let start_fetch = || {
+                let (sender, receiver) = mpsc::channel();
+                self.fetches.borrow_mut().push(sender);
+                Some(BackgroundFetch(receiver))
+            };
+            ItemActionScreen::new("", items, &self.config, load, start_fetch)
         }
     }
 
@@ -814,6 +813,44 @@ mod tests {
         assert!(notice_after(remote).contains("broken repo"));
         // Local items are complete nevertheless
         assert!(!notice_after(local("a", "bug")).contains("broken repo"));
+    }
+
+    #[test]
+    fn test_clear_filter() {
+        let project = Project::new(vec![local("a", "bug"), local("b", "ui")]);
+        let mut screen = project.screen();
+        screen.set_criteria(FilterCriteria {
+            labels: vec!["bug".to_string()],
+            ..FilterCriteria::default()
+        });
+        assert_eq!(screen.filtered_indices, [0]);
+
+        press(&mut screen, KeyCode::Char('c'));
+        assert_eq!(screen.filtered_indices, [0, 1]);
+        assert_eq!(screen.criteria, FilterCriteria::default());
+    }
+
+    #[test]
+    fn test_updates_the_items_while_open() {
+        let project = Project::new(vec![local("a", "bug")]);
+        let mut screen = project.screen();
+        screen.handle_event(&TuiEvent::Tick);
+        press(&mut screen, KeyCode::Char('r'));
+        assert_eq!(project.fetches.borrow().len(), 1);
+
+        let remote = listed("b", "mirror/b.md", Origin::Remote, "bug");
+        project.items.borrow_mut().push(remote);
+        screen.handle_event(&TuiEvent::Tick);
+        assert_eq!(screen.entries.len(), 1);
+        project.fetches.borrow()[0].send(Ok(())).unwrap();
+        screen.handle_event(&TuiEvent::Tick);
+        assert_eq!(screen.entries.len(), 2);
+
+        // The next automatic one is only due after the interval
+        screen.handle_event(&TuiEvent::Tick);
+        assert_eq!(project.fetches.borrow().len(), 1);
+        press(&mut screen, KeyCode::Char('r'));
+        assert_eq!(project.fetches.borrow().len(), 2);
     }
 
     #[test]

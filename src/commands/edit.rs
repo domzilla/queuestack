@@ -14,7 +14,7 @@ use crate::{
     config::Config,
     editor,
     item::Item,
-    storage::{self, Vocabulary},
+    storage::{self, ItemRef, LoadedItem, Vocabulary},
     tui::{
         self,
         screens::{NewItemWizard, WizardOutput},
@@ -24,7 +24,7 @@ use crate::{
 
 /// Shows the wizard for an item, applies the changes and opens the editor for the body.
 pub fn execute(path: &Path, config: &Config) -> Result<()> {
-    let item = Item::load(path)?;
+    let LoadedItem { item, .. } = ItemRef::File(path.to_path_buf()).resolve_for_change(config)?;
     let items = storage::load_items(storage::walk_all(config));
 
     let wizard = NewItemWizard::new(Vocabulary::new(config, &items))
@@ -59,7 +59,8 @@ pub fn apply(
     original: &Item,
     output: &WizardOutput,
 ) -> Result<PathBuf> {
-    let mut item = Item::load(path)?;
+    let LoadedItem { mut item, .. } =
+        ItemRef::File(path.to_path_buf()).resolve_for_change(config)?;
 
     let (removed, added) = attachment_changes(original.attachments(), &output.attachments);
     let attachments_result = if added.is_empty() {

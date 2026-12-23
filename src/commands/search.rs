@@ -12,8 +12,9 @@ use super::list::{
 };
 use crate::{
     config::Config,
+    constants::NO_MATCHES_MESSAGE,
     item::{matches_query, FilterCriteria},
-    ui::{self, InteractiveArgs},
+    ui::{self, InteractiveArgs, StatusColumn},
 };
 
 /// Arguments for the search command
@@ -30,8 +31,7 @@ pub struct SearchArgs {
 
 /// Executes the search command.
 pub fn execute(args: &SearchArgs) -> Result<()> {
-    // The Mac app matches "No items found"
-    let no_items_error = || anyhow!("No items found matching \"{}\"", args.query);
+    let no_items_error = || anyhow!("{NO_MATCHES_MESSAGE} \"{}\"", args.query);
 
     if args.query.trim().is_empty() {
         return Err(no_items_error());
@@ -69,7 +69,8 @@ pub fn execute(args: &SearchArgs) -> Result<()> {
         );
     }
 
-    let Some(selection) = ui::select_item("Select an item", &items, &config, true)? else {
+    let Some(selection) = ui::select_item("Select an item", &items, &config, StatusColumn::Shown)?
+    else {
         return Ok(());
     };
     ui::open_item_in_editor(&items[selection].item, &config)

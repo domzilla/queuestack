@@ -229,11 +229,6 @@ impl Item {
         labels.len() != count
     }
 
-    /// Replaces the labels, which are taken as they are
-    pub fn set_labels(&mut self, labels: Vec<String>) {
-        self.frontmatter.labels = labels;
-    }
-
     /// Returns the attachments
     pub fn attachments(&self) -> &[String] {
         &self.frontmatter.attachments
@@ -306,7 +301,7 @@ mod tests {
     #[test]
     fn test_remove_label_prefers_exact_match() {
         let mut item = Item::new(sample_frontmatter("260109-AAA"));
-        item.set_labels(vec!["My Label".to_string(), "my-label".to_string()]);
+        item.frontmatter.labels = vec!["My Label".to_string(), "my-label".to_string()];
         assert!(item.remove_label("my-label"));
         assert_eq!(item.labels(), ["My Label"]);
         assert!(item.remove_label("my label"));

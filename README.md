@@ -14,7 +14,7 @@ Items are stored as plain Markdown files—human-readable, grep-friendly, and ea
 - **Categories & Labels** — Organize items in subdirectories and tag them
 - **Git-aware** — Uses `git mv` when renaming to preserve history
 - **Remote items** — See items that were pushed by others before you pull
-- **Shell completions** — Tab completion for Bash, Zsh, Fish, and PowerShell
+- **Shell completions** — Tab completion for Bash, Zsh, Fish, Elvish, and PowerShell
 
 ## Installation
 
@@ -84,7 +84,7 @@ qs update --id 26 --remove-category      # Move to queuestack root
 # Attachments
 qs attachments add --id 260109 screenshot.png
 qs attachments add --id 260109 https://github.com/org/repo/issues/42
-qs attachments list --id 260109
+qs list --attachments --id 260109
 
 # Archive and restore
 qs close --id 260109
@@ -114,7 +114,7 @@ qs new "Login Bug" --from-template "Bug Report"  # Create from template
 | `update --id <id>` | Update title, labels, or category |
 | `close --id <id>` | Archive an item |
 | `reopen --id <id>` | Restore from archive |
-| `attachments` | List, add, or remove attachments |
+| `attachments` | Add or remove attachments |
 | `setup` | Configure queuestack and install completions |
 | `completions <shell>` | Generate shell completion script |
 
@@ -282,7 +282,9 @@ Completions are installed automatically by `qs setup`. Supported shells:
 - Bash
 - Zsh
 - Fish
-- PowerShell
+- Elvish
+
+For PowerShell, `qs setup` prints what to add to your profile.
 
 After updating queuestack, run `qs setup` again to refresh completions.
 

@@ -107,6 +107,13 @@ pub fn item_category(config: &Config, item: &Item) -> Option<String> {
 // Finding Items
 // =============================================================================
 
+/// Depth of the items in a location: in a category or in the location itself
+const ITEM_DEPTH: usize = 2;
+
+/// One level more than in the other locations: items in subdirectories of a category, created by
+/// hand, were always listed as open and would disappear otherwise
+const STACK_ITEM_DEPTH: usize = ITEM_DEPTH + 1;
+
 /// Walks item files in a directory up to the given depth, skipping attachments.
 fn walk_item_files(root: PathBuf, max_depth: usize) -> impl Iterator<Item = PathBuf> {
     WalkDir::new(root)
@@ -116,10 +123,13 @@ fn walk_item_files(root: PathBuf, max_depth: usize) -> impl Iterator<Item = Path
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
         .map(walkdir::DirEntry::into_path)
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext == ITEM_FILE_EXTENSION)
-        })
+        .filter(|path| has_item_extension(path))
+}
+
+/// Checks the extension only. Files in attachment directories can have it too.
+fn has_item_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext == ITEM_FILE_EXTENSION)
 }
 
 fn is_attachment_dir(path: &Path) -> bool {
@@ -134,18 +144,18 @@ pub fn walk_items(config: &Config) -> impl Iterator<Item = PathBuf> {
     let archive_path = config.archive_path();
     let template_path = config.template_path();
 
-    walk_item_files(config.stack_path(), 3)
+    walk_item_files(config.stack_path(), STACK_ITEM_DEPTH)
         .filter(move |p| !p.starts_with(&archive_path) && !p.starts_with(&template_path))
 }
 
 /// Walks all archived item files.
 pub fn walk_archived(config: &Config) -> impl Iterator<Item = PathBuf> {
-    walk_item_files(config.archive_path(), 2)
+    walk_item_files(config.archive_path(), ITEM_DEPTH)
 }
 
 /// Walks all template files.
 pub fn walk_templates(config: &Config) -> impl Iterator<Item = PathBuf> {
-    walk_item_files(config.template_path(), 2)
+    walk_item_files(config.template_path(), ITEM_DEPTH)
 }
 
 /// Walks all items (both active and archived).
@@ -569,14 +579,32 @@ pub enum AttachmentResult {
     FileNotFound(String),
 }
 
-/// Adds an attachment source (file path or URL) to an item, which the caller has to save.
+/// Adds attachment sources (file paths or URLs) to an item and saves it.
+///
+/// `on_result` is called with the index and the result of each source.
+pub fn add_attachments(
+    item: &mut Item,
+    path: &Path,
+    sources: &[String],
+    mut on_result: impl FnMut(usize, AttachmentResult),
+) -> Result<()> {
+    // If the item can't be saved, no files may be copied
+    item.save(path)?;
+
+    let result = sources.iter().enumerate().try_for_each(|(index, source)| {
+        on_result(index, process_attachment(source, item, path)?);
+        Ok(())
+    });
+
+    // Also if one of them failed: the files of the previous ones are already copied
+    item.save(path)?;
+    result
+}
+
+/// Adds an attachment source to an item, which the caller has to save.
 ///
 /// Files are copied to the item's attachment directory with a standardized name.
-pub fn process_attachment(
-    source: &str,
-    item: &mut Item,
-    item_path: &Path,
-) -> Result<AttachmentResult> {
+fn process_attachment(source: &str, item: &mut Item, item_path: &Path) -> Result<AttachmentResult> {
     if is_url(source) {
         item.add_attachment(source.to_string());
         return Ok(AttachmentResult::UrlAdded(source.to_string()));

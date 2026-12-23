@@ -234,6 +234,8 @@ pub fn qs_cmd(env: &TestEnv) -> Command {
     for variable in ["GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE"] {
         cmd.env_remove(variable);
     }
+    // Git reads its global ignore file from there
+    cmd.env("XDG_CONFIG_HOME", env.home_dir.path().join(".config"));
     cmd
 }
 
@@ -280,7 +282,7 @@ impl RemoteEnv {
     pub fn new(add_items: impl FnOnce(&Path)) -> Self {
         let env = TestEnv::new();
         env.write_global_config(&GlobalConfigBuilder::new().interactive(false).build());
-        isolate_git();
+        isolate_git(&env);
 
         let dir = TempDir::new().expect("Failed to create temp remote dir");
         let remote = Self { env, dir };
@@ -340,8 +342,9 @@ impl RemoteEnv {
 
 /// Keeps git in this process away from the user's config and the repo a pre-commit hook runs in.
 ///
-/// Has to be called while a `TestEnv` exists, so that no other test runs at the same time.
-pub fn isolate_git() {
+/// Needs a `TestEnv`, so that no other test runs at the same time.
+pub fn isolate_git(env: &TestEnv) {
+    env::set_var("XDG_CONFIG_HOME", env.home_dir.path().join(".config"));
     env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
     env::set_var("GIT_CONFIG_NOSYSTEM", "1");
     for variable in ["GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE"] {

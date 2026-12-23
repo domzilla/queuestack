@@ -117,13 +117,22 @@ fn test_new_items() {
     assert_eq!(ids(&items.templates), ["260104-DDD"]);
     assert!(items.closed_on_remote.is_empty());
 
-    let category = |item| storage::item_category(&items.config, item);
+    let config = Config::load().unwrap();
+    let category = |item| storage::item_category(&config, item);
     assert_eq!(category(&items.open[0]).as_deref(), Some("bugs"));
     assert_eq!(category(&items.closed[0]).as_deref(), Some("bugs"));
     assert_eq!(category(&items.templates[0]), None);
 
     let path = items.open[0].path.as_ref().unwrap();
     assert!(path.is_absolute());
+    // The Mac app relies on `<mirrors>/<commit>/<name>/`
+    let commit = git(remote.env.project_path(), &["rev-parse", "@{upstream}"]);
+    let mirrors = mirrors_dir(remote.env.project_path());
+    let relative_path = path.strip_prefix(mirrors.canonicalize().unwrap()).unwrap();
+    assert_eq!(
+        relative_path,
+        Path::new(commit.trim()).join("queuestack/bugs/260102-BBB-open.md")
+    );
     let attachment = storage::attachment_dir_for_item(path).join("1-notes.md");
     assert_eq!(fs::read_to_string(attachment).unwrap(), "attached");
 }
@@ -267,8 +276,8 @@ fn test_nothing_to_compare_with() {
 
 #[test]
 fn test_project_without_git() {
-    let _env = setup_test_env();
-    isolate_git();
+    let env = setup_test_env();
+    isolate_git(&env);
     let config = Config::load().unwrap();
     assert!(remote::load(&config).unwrap().is_none());
     remote::fetch(&config, TIMEOUT).unwrap();
@@ -302,7 +311,7 @@ fn test_projects_in_subdirectories() {
         let items = load().unwrap();
         assert_eq!(ids(&items.open), [id]);
         assert_eq!(
-            storage::item_category(&items.config, &items.open[0]).as_deref(),
+            storage::item_category(&Config::load().unwrap(), &items.open[0]).as_deref(),
             Some("bugs")
         );
     }
@@ -395,9 +404,9 @@ fn test_unusual_stack_dirs() {
         let config = format!("stack_dir = '{stack_dir}'");
         fs::write(project.join(".queuestack"), config).unwrap();
         env::set_current_dir(&project).unwrap();
-        let items = load();
+        let config = Config::load().unwrap();
         env::set_current_dir(remote.env.project_path()).unwrap();
-        items
+        (remote::load(&config).unwrap(), config)
     };
 
     let absolute = remote.env.stack_path();
@@ -406,17 +415,18 @@ fn test_unusual_stack_dirs() {
         "./../queuestack/",
         absolute.to_str().unwrap(),
     ] {
-        let items = load_with(stack_dir).unwrap();
+        let (items, config) = load_with(stack_dir);
+        let items = items.unwrap();
         assert_eq!(ids(&items.open), ["260102-BBB"], "{stack_dir}");
-        let category = storage::item_category(&items.config, &items.open[0]);
+        let category = storage::item_category(&config, &items.open[0]);
         assert_eq!(category.as_deref(), Some("bugs"), "{stack_dir}");
         let path = items.open[0].path.as_ref().unwrap();
         assert!(path.to_str().unwrap().contains(".git/queuestack/remote"));
     }
 
     // Nothing was changed in the project itself, and there is no upstream for other directories
-    assert!(load_with("").is_none());
-    assert!(load_with(remote.teammate().to_str().unwrap()).is_none());
+    assert!(load_with("").0.is_none());
+    assert!(load_with(remote.teammate().to_str().unwrap()).0.is_none());
 }
 
 #[test]
@@ -748,11 +758,17 @@ fn test_hanging_fetch_is_ended() {
         &format!("echo $$ > '{}'\nexec sleep 60", pid_file.display()),
     );
 
-    let start = Instant::now();
-    remote::fetch(&Config::load().unwrap(), Duration::from_secs(2)).unwrap_err();
-    assert!(start.elapsed() < Duration::from_secs(20));
-
-    let pid = fs::read_to_string(pid_file).unwrap();
+    // A slow machine may need longer to get to ssh
+    let config = Config::load().unwrap();
+    let pid = [2, 10, 30].into_iter().find_map(|seconds| {
+        let start = Instant::now();
+        let error = remote::fetch(&config, Duration::from_secs(seconds)).unwrap_err();
+        assert!(error.to_string().contains("timed out"), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(seconds + 18));
+        let pid = fs::read_to_string(&pid_file).ok()?;
+        (!pid.is_empty()).then_some(pid)
+    });
+    let pid = pid.expect("ssh was never started");
     let is_running = || {
         std::process::Command::new("ps")
             .args(["-p", pid.trim()])
@@ -1018,7 +1034,7 @@ fn test_list_and_search_without_upstream() {
     };
 
     let env = setup_test_env_non_interactive();
-    isolate_git();
+    isolate_git(&env);
     assert_empty(&env);
 
     git(env.project_path(), &["init", "--quiet"]);

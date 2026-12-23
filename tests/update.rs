@@ -255,6 +255,8 @@ fn test_update_with_full_id() {
     let env = setup_test_env_non_interactive();
 
     create_test_item(&env, "260101-ABCDEFG", "Task", "open", &[], None);
+    let other = create_test_item(&env, "260101-ABCDEFH", "Task", "open", &[], None);
+    let other_content = env.read_item(&other);
 
     let args = UpdateArgs {
         id: Some("260101-ABCDEFG".to_string()), // Full ID
@@ -262,8 +264,14 @@ fn test_update_with_full_id() {
         ..UpdateArgs::default()
     };
 
-    let result = commands::update(args);
-    assert!(result.is_ok(), "update with full ID should succeed");
+    commands::update(args).expect("update should succeed");
+
+    let updated = env.stack_path().join("260101-ABCDEFG-updated.md");
+    assert_eq!(Item::load(&updated).unwrap().title(), "Updated");
+    let mut files = env.list_stack_files();
+    files.sort();
+    assert_eq!(files, [updated, other.clone()]);
+    assert_eq!(env.read_item(&other), other_content);
 }
 
 #[test]

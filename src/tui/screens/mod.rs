@@ -6,20 +6,21 @@
 //! Licensed under the MIT License.
 
 mod confirm;
+mod fetch_schedule;
 mod item_actions;
 mod select;
 mod wizard;
-
-pub use confirm::confirm;
-pub use item_actions::{select_item_with_actions, ItemAction};
-pub use select::{select_from_list, select_from_list_filtered, select_from_list_with_header};
-pub use wizard::{NewItemWizard, WizardOutput};
 
 use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
+
+pub use confirm::confirm;
+pub use item_actions::{select_item_with_actions, ItemAction};
+pub use select::{select_from_list, select_from_list_filtered, select_from_list_with_header};
+pub use wizard::{NewItemWizard, WizardOutput};
 
 /// Prompt at the top of a screen.
 fn prompt_box(prompt: &str, color: Color) -> Paragraph<'_> {

@@ -22,14 +22,17 @@ use anyhow::{anyhow, Context, Result};
 use walkdir::WalkDir;
 
 use super::{
-    git, id_from_filename, is_attachment_dir, load_items, read_id, walk_archived, walk_items,
-    walk_templates,
+    git, has_item_extension, id_from_filename, is_attachment_dir, load_items, read_id,
+    walk_archived, walk_items, walk_templates,
 };
 use crate::{
     config::Config,
-    constants::{ITEM_FILE_EXTENSION, MIRROR_DIR},
+    constants::MIRROR_DIR,
     item::{parser, Item},
 };
+
+/// Length of a SHA-1 object name. Those of SHA-256 repos are longer.
+const MIN_COMMIT_LEN: usize = 40;
 
 /// Mirrors of other commits are deleted if they weren't used for this time, because another
 /// process may still read them. The same goes for what an interrupted build left behind.
@@ -42,8 +45,6 @@ const UPSTREAM: &str = "@{upstream}";
 /// Items of the upstream that differ from the local ones. Their files are write-protected.
 #[derive(Debug)]
 pub struct RemoteItems {
-    /// Config with the mirror as stack, to derive the categories of these items
-    pub config: Config,
     /// Open items that don't exist locally
     pub open: Vec<Item>,
     /// Closed items that don't exist locally
@@ -164,7 +165,6 @@ pub fn load(config: &Config) -> Result<Option<RemoteItems>> {
     closed_on_remote.retain(is_closed_on_remote);
 
     Ok(Some(RemoteItems {
-        config: mirror,
         open,
         closed,
         templates,
@@ -184,7 +184,8 @@ pub fn mirror_config(config: &Config, path: &Path) -> Option<Config> {
         let commit_dir = stack.parent()?;
         let commit = commit_dir.file_name()?.to_str()?;
         // A category can be called `remote`
-        let is_commit = commit.len() >= 40 && commit.chars().all(|c| c.is_ascii_hexdigit());
+        let is_commit =
+            commit.len() >= MIN_COMMIT_LEN && commit.chars().all(|c| c.is_ascii_hexdigit());
         if !is_commit || !commit_dir.parent()?.ends_with(MIRROR_DIR) {
             return None;
         }
@@ -222,7 +223,7 @@ fn upstream_remote(config: &Config) -> Option<OsString> {
 
 /// A fetch on another thread. If the process ends before, so does the fetch.
 #[derive(Debug)]
-pub struct BackgroundFetch(Receiver<Result<()>>);
+pub struct BackgroundFetch(pub(crate) Receiver<Result<()>>);
 
 impl BackgroundFetch {
     /// Starts to fetch like [`fetch`]. Returns `None` if there is no upstream.
@@ -298,6 +299,8 @@ impl TrackedStack {
     }
 
     /// Returns a directory name that is unique in the repo: `docs%2Fissues` for `docs/issues`
+    ///
+    /// The Mac app relies on it being a single directory, see [`MIRROR_DIR`].
     fn mirror_name(&self) -> String {
         if self.path.as_os_str().is_empty() {
             return "%".to_string();
@@ -349,10 +352,7 @@ struct Change {
 
 impl Change {
     fn is_item(&self) -> bool {
-        self.path
-            .extension()
-            .is_some_and(|ext| ext == ITEM_FILE_EXTENSION)
-            && !self.path.ancestors().any(is_attachment_dir)
+        has_item_extension(&self.path) && !self.path.ancestors().any(is_attachment_dir)
     }
 }
 

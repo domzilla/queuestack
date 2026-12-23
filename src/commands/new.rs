@@ -16,7 +16,7 @@ use crate::{
     item::{normalize_identifier, Frontmatter, Item, Status},
     storage::{self, remote::ListedItem, AttachmentResult, LoadedItem, Vocabulary},
     tui::{self, screens::NewItemWizard},
-    ui::{self, InteractiveArgs},
+    ui::{self, InteractiveArgs, StatusColumn},
 };
 
 /// Arguments for the new command
@@ -53,7 +53,7 @@ pub fn execute(args: NewArgs) -> Result<()> {
     let template = match &args.from_template {
         Some(Some(reference)) => Some(storage::find_template(&config, reference)?),
         Some(None) => {
-            if !args.interactive.allows_wizard() {
+            if !args.interactive.is_wizard_allowed() {
                 bail!("Template reference required in non-interactive mode");
             }
             let Some(template) = select_template(&config)? else {
@@ -89,7 +89,7 @@ pub fn execute(args: NewArgs) -> Result<()> {
         .unwrap_or_default();
 
     let Some(title) = args.title else {
-        if !args.interactive.allows_wizard() {
+        if !args.interactive.is_wizard_allowed() {
             bail!("Title is required in non-interactive mode");
         }
         let draft = Draft {
@@ -102,13 +102,10 @@ pub fn execute(args: NewArgs) -> Result<()> {
             category,
             body,
         };
-        let mut attachments: Vec<String> = template
-            .iter()
-            .flat_map(|template| {
-                let names = template.attachments().iter();
-                names.map(|name| storage::attachment_source(template, name))
-            })
-            .collect();
+        let mut attachments = template
+            .as_ref()
+            .map(attachment_sources)
+            .unwrap_or_default();
         attachments.extend(args.attachments);
         return execute_wizard(&mut config, draft, attachments);
     };
@@ -191,32 +188,35 @@ fn finish(
     Ok(())
 }
 
+/// Returns the attachments of a template in a form that can be added to another item.
+fn attachment_sources(template: &Item) -> Vec<String> {
+    let names = template.attachments().iter();
+    names
+        .map(|name| storage::attachment_source(template, name))
+        .collect()
+}
+
 /// Copies the attachments of a template to a new item.
 fn copy_template_attachments(
     template: &Item,
     LoadedItem { path, item }: &mut LoadedItem,
 ) -> Result<()> {
-    if template.attachments().is_empty() {
+    let names = template.attachments();
+    if names.is_empty() {
         return Ok(());
     }
 
-    let result = template.attachments().iter().try_for_each(|name| {
-        let source = storage::attachment_source(template, name);
-        match storage::process_attachment(&source, item, path)? {
-            AttachmentResult::UrlAdded(url) => ui::print_added_attachment(&url, None),
-            AttachmentResult::FileCopied { new_name, .. } => {
-                ui::print_added_attachment(name, Some(&new_name));
-            }
-            AttachmentResult::FileNotFound(_) => {
-                eprintln!("  {} Template attachment not found: {name}", "!".yellow());
-            }
+    let sources = attachment_sources(template);
+    storage::add_attachments(item, path, &sources, |index, result| match result {
+        AttachmentResult::UrlAdded(url) => ui::print_added_attachment(&url, None),
+        AttachmentResult::FileCopied { new_name, .. } => {
+            ui::print_added_attachment(&names[index], Some(&new_name));
         }
-        anyhow::Ok(())
-    });
-
-    // Also if one of them failed: the files of the previous ones are already copied
-    item.save(path)?;
-    result
+        AttachmentResult::FileNotFound(_) => {
+            let name = &names[index];
+            eprintln!("  {} Template attachment not found: {name}", "!".yellow());
+        }
+    })
 }
 
 /// Shows the template selection and returns the selected template.
@@ -228,6 +228,11 @@ fn select_template(config: &Config) -> Result<Option<Item>> {
     let mut templates = ListedItem::combine(templates, vec![], &[]);
     sort_items(&mut templates, SortBy::Id);
 
-    let selection = ui::select_item("Select a template", &templates, config, false)?;
+    let selection = ui::select_item(
+        "Select a template",
+        &templates,
+        config,
+        StatusColumn::Hidden,
+    )?;
     Ok(selection.map(|index| templates.swap_remove(index).item))
 }

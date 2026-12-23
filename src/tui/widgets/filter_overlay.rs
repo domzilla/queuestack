@@ -286,6 +286,28 @@ mod tests {
     }
 
     #[test]
+    fn test_backward_navigation() {
+        let mut overlay = FilterOverlay::new(sample_vocabulary(3), &FilterCriteria::default());
+        press(&mut overlay, KeyCode::BackTab);
+        press(&mut overlay, KeyCode::Down);
+        press(&mut overlay, KeyCode::BackTab);
+        press(&mut overlay, KeyCode::Char(' '));
+        press(&mut overlay, KeyCode::BackTab);
+        press(&mut overlay, KeyCode::Char('x'));
+
+        let criteria = FilterCriteria {
+            search: "x".to_string(),
+            labels: vec!["label-0".to_string()],
+            category: Some("category-0".to_string()),
+            author: None,
+        };
+        assert_eq!(
+            press(&mut overlay, KeyCode::Enter),
+            Some(FilterOverlayResult::Applied(criteria))
+        );
+    }
+
+    #[test]
     fn test_lists_scroll_to_the_cursor() {
         let area = Rect::new(0, 0, 100, 40);
         let mut overlay = FilterOverlay::new(sample_vocabulary(30), &FilterCriteria::default());

@@ -22,15 +22,20 @@ use queuestack::{
 // use_git_user Config Tests
 // =============================================================================
 
-/// Without a user_name, the name in the git config is only used if that's allowed.
-#[test]
-fn test_use_git_user_without_user_name() {
-    let env = setup_test_env();
+/// Sets the name `Git User` in the git config of the test environment.
+fn write_git_user(env: &TestEnv) {
     std::fs::write(
         env.home_dir.path().join(".gitconfig"),
         "[user]\nname = Git User\n",
     )
     .unwrap();
+}
+
+/// Without a user_name, the name in the git config is only used if that's allowed.
+#[test]
+fn test_use_git_user_without_user_name() {
+    let env = setup_test_env();
+    write_git_user(&env);
     let new = |use_git_user: bool| {
         env.write_global_config(&format!("use_git_user = {use_git_user}\n"));
         qs_cmd(&env)
@@ -47,13 +52,11 @@ fn test_use_git_user_without_user_name() {
     assert_eq!(item.author(), "Git User");
 }
 
-/// Tests that use_git_user=true allows falling back to git config.
-/// Note: This test verifies the config is parsed correctly; actual git fallback
-/// depends on git being configured on the test machine.
+/// When both user_name and use_git_user are set, user_name takes precedence.
 #[test]
 fn test_use_git_user_enabled_with_explicit_name() {
     let env = TestEnv::new();
-    // When both user_name and use_git_user are set, user_name takes precedence
+    write_git_user(&env);
     env.write_global_config(
         &GlobalConfigBuilder::new()
             .user_name("Config User")
@@ -62,20 +65,14 @@ fn test_use_git_user_enabled_with_explicit_name() {
     );
     commands::init().expect("init should succeed");
 
-    let args = NewArgs {
-        title: Some("Test".to_string()),
-        interactive: NO_INTERACTIVE,
-        ..NewArgs::default()
-    };
+    qs_cmd(&env)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["new", "Task", "--no-interactive"])
+        .assert()
+        .success();
 
-    commands::new(args).expect("new should succeed");
-
-    let files = env.list_stack_files();
-    let content = env.read_item(&files[0]);
-    assert!(
-        content.contains("author: Config User"),
-        "Explicit user_name should take precedence over git"
-    );
+    let item = Item::load(&env.list_stack_files()[0]).unwrap();
+    assert_eq!(item.author(), "Config User");
 }
 
 // =============================================================================

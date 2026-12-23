@@ -42,11 +42,11 @@ impl FilterCriteria {
 /// * `item_category` - The item's category (derived from path, not stored in item)
 pub fn matches_filter(item: &Item, criteria: &FilterCriteria, item_category: Option<&str>) -> bool {
     (criteria.search.is_empty() || matches_query(item, &criteria.search, true))
-        && (criteria.labels.is_empty() || matches_any_label(item.labels(), &criteria.labels))
+        && (criteria.labels.is_empty() || has_any_label(item.labels(), &criteria.labels))
         && criteria
             .category
             .as_ref()
-            .is_none_or(|category| matches_category(item_category, category))
+            .is_none_or(|category| is_in_category(item_category, category))
         && criteria.author.as_ref().is_none_or(|author| {
             item.author()
                 .to_lowercase()
@@ -56,7 +56,7 @@ pub fn matches_filter(item: &Item, criteria: &FilterCriteria, item_category: Opt
 
 /// Labels and filters are both normalized: the filter is typed like the label was when it was
 /// added, and labels edited by hand may not be normalized.
-fn matches_any_label(item_labels: &[String], filter_labels: &[String]) -> bool {
+fn has_any_label(item_labels: &[String], filter_labels: &[String]) -> bool {
     filter_labels.iter().any(|filter| {
         let filter = normalize_identifier(filter);
         item_labels
@@ -65,7 +65,7 @@ fn matches_any_label(item_labels: &[String], filter_labels: &[String]) -> bool {
     })
 }
 
-fn matches_category(item_category: Option<&str>, filter_category: &str) -> bool {
+fn is_in_category(item_category: Option<&str>, filter_category: &str) -> bool {
     normalize_identifier(item_category.unwrap_or(UNCATEGORIZED))
         == normalize_identifier(filter_category)
 }
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn test_label_filter() {
         let mut item = sample_item("Title", "");
-        item.set_labels(vec!["über-label".to_string(), "By Hand".to_string()]);
+        item.frontmatter.labels = vec!["über-label".to_string(), "By Hand".to_string()];
         let filter = |labels: &[&str]| FilterCriteria {
             labels: labels.iter().map(ToString::to_string).collect(),
             ..FilterCriteria::default()

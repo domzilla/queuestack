@@ -99,7 +99,7 @@ qs update --file path/to/item.md --title X # Update by file path
 qs close --id 260109                       # Archive item
 qs close --file queuestack/260109-*.md     # Close by file path
 qs reopen --id 260109                      # Restore item
-qs reopen --file queuestack/archive/260109-*.md  # Reopen by file path
+qs reopen --file queuestack/.archive/260109-*.md  # Reopen by file path
 qs attachments add --id 260109 file.png    # Add file attachment
 qs attachments add --file path/to/item.md file.png  # Add by file path
 qs attachments add --id 260109 https://... # Add URL attachment
@@ -161,7 +161,7 @@ All non-interactive outputs (`--no-interactive` flag) must be **plain, scriptabl
 
 - **No ANSI color codes** - Output must be plain text without escape sequences
 - **No headers or labels** - Just the data, one item per line
-- **No explanatory messages** - Except for empty results ("No items found.", "No labels found.", "No categories found.", "No attachments.", "No templates found."). `search` fails with "No items found matching …" instead. The Mac app matches these messages.
+- **No explanatory messages** - Except for empty results ("No items found.", "No labels found.", "No categories found.", "No attachments.", "No templates found."). `search` fails with "No items found matching …" instead. The Mac app matches "No items found", "No labels found." and "No categories found."
 - **Newline-terminated** - Every output ends with a newline for proper piping
 
 ### Output Formats by Command

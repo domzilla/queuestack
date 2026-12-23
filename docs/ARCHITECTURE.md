@@ -300,7 +300,7 @@ pub fn attachment_dir_for_item(item_path: &Path) -> PathBuf
 
 Key functions:
 - `attachment_dir_for_item()` — Get the `.attachments/` sibling directory path
-- `process_attachment()` — Handle URL or file (creates attachment dir if needed)
+- `add_attachments()` — Add URLs and files (creates attachment dir if needed) and save the item, also if one of them fails
 - `copy_attachment()` — Copy file to attachment directory with standardized name
 - `attachment_source()` — Full path or URL of an attachment, to add it to another item
 - `delete_attachment()` — Delete the file of a removed attachment
@@ -326,7 +326,7 @@ pub fn fetch(config: &Config, timeout: Duration) -> Result<()>         // Never 
 pub fn mirror_config(config: &Config, path: &Path) -> Option<Config>   // The mirror a file is in
 ```
 
-- **Mirror** — The upstream's stack is written to `<git dir>/queuestack/remote/<commit>/<stack>/`, once per commit and write-protected. `<stack>` is the path of the stack in the repo with `/` as `%2F`, as a repo can contain several projects. `RemoteItems::config` has the mirror as stack, so `walk_items()`, `derive_category()` etc. work with it. Mirrors of other commits are deleted after 10 minutes without use. Attachments in Git LFS are pointer files.
+- **Mirror** — The upstream's stack is written to `<git dir>/queuestack/remote/<commit>/<stack>/`, once per commit and write-protected. `<stack>` is the path of the stack in the repo with `/` as `%2F`, as a repo can contain several projects. `mirror_config()` returns a config with the mirror as stack, so that `derive_category()` works for remote items. The Mac app parses these paths. Mirrors of other commits are deleted after 10 minutes without use. Attachments in Git LFS are pointer files.
 - **Selection** — Only items changed on the upstream since the merge base count. If their ID exists locally or existed at the merge base, they're not remote items. Items closed on the upstream but open locally are listed separately.
 - **Fetch** — Runs in its own process group. It's ended after the timeout or when `qs` ends, including child processes like `ssh`.
 
@@ -366,6 +366,7 @@ tui/
 ├── screens/
 │   ├── select.rs       # Item selection screen
 │   ├── item_actions.rs # Interactive list with filter overlay & action menu
+│   ├── fetch_schedule.rs # When an open list fetches
 │   ├── confirm.rs      # Yes/no confirmation dialog
 │   └── wizard.rs       # Two-panel new item wizard
 └── widgets/
@@ -382,7 +383,8 @@ tui/
 Full-featured interactive list for `qs list` with:
 
 - **Filter overlay** (`f` key) — Filter by search text, labels, category
-- **Action menu** (`Enter` key) — Quick actions: view, edit, close/reopen, delete
+- **Action menu** (`Enter` key) — Quick actions: view, edit, close/reopen, delete. Remote items can only be viewed
+- **Refresh** (`r` key) — Reloads the items and fetches. `FetchSchedule` also does this when the list opens and every minute, with one `BackgroundFetch` at a time. Only a fetch the user asked for shows an error
 - Uses `matches_filter()` from `item/search.rs` like the CLI
 
 #### New Item Wizard (`wizard.rs`)
@@ -438,8 +440,8 @@ Shared UI utilities:
 
 - **InteractiveArgs** — Resolves `--interactive` / `--no-interactive` flags with `is_enabled(config)` method
 - **Selection dialogs** — `select_from_list()`, `select_item()` (formats items with columns for TUI)
-- **Item table** — `item_header()`, `item_row()` for all lists of items
-- **Output formatting** — `print_lines()`, `print_paths()`, `print_success()`, `print_warnings()`, `truncate()`
+- **Item table** — `ItemColumns` with `header()` and `row()` for all lists of items
+- **Output formatting** — `print_lines()`, `print_success()`, `print_warnings()`, `truncate()`
 
 ### Commands Module (`src/commands/`)
 
@@ -448,10 +450,13 @@ Each command is a separate file with an `execute()` function:
 ```rust
 // src/commands/list.rs
 fn execute_items(options: &ListOptions, config: &Config) -> Result<()> {
-    let mut items = collect_items(config, options.source, options.status, &options.criteria())?;
+    let is_interactive = options.interactive.should_run(config);
+    let remote = load_remote(config, options.source, is_interactive)?;
+    let criteria = options.criteria();
+    let mut items = collect_items(config, options.source, options.status, &criteria, remote.as_ref());
     sort_items(&mut items, options.sort);
 
-    if !options.interactive.should_run(config) {
+    if !is_interactive {
         return print_paths(&items, options.source, config);
     }
     // Interactive: TUI selection
@@ -532,13 +537,15 @@ User: qs new "Fix bug" --label urgent
 User: qs list
 
 1. Config::load()
-2. storage::walk_items() finds all .md files
-3. Item::load() parses each file
-4. Filter and sort items
-5. InteractiveArgs::should_run() checks flags + TTY
-6. tui::run(ItemActionScreen) launches TUI
-7. User navigates with arrow keys, opens the action menu with Enter
-8. The selected action runs: view, edit, close/reopen or delete
+2. InteractiveArgs::should_run() checks flags + TTY
+3. load_remote() loads the remote items as of the last fetch
+4. storage::walk_items() finds all .md files
+5. Item::load() parses each file
+6. Combine with the remote items, filter and sort
+7. tui::run(ItemActionScreen) launches TUI
+8. BackgroundFetch fetches, then the items are loaded again. This repeats every minute
+9. User navigates with arrow keys, opens the action menu with Enter
+10. The selected action runs: view, edit, close/reopen or delete
 ```
 
 ### Archiving an Item
@@ -546,7 +553,7 @@ User: qs list
 ```
 User: qs close --id 260109
 
-1. ItemRef::resolve() locates item (partial match)
+1. ItemRef::resolve_for_change() locates item (partial match), refuses remote items
 2. Item::load() parses file
 3. item.set_status(Status::Closed)
 4. storage::archive_item():
@@ -562,7 +569,7 @@ User: qs close --id 260109
 ```
 User: qs reopen --id 260109
 
-1. ItemRef::resolve() locates item in archive
+1. ItemRef::resolve_for_change() locates item in archive, refuses remote items
 2. Item::load() parses file
 3. item.set_status(Status::Open)
 4. storage::unarchive_item():

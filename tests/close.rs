@@ -359,6 +359,7 @@ fn test_close_keeps_files_tracked_by_git() {
             .args(args)
             .current_dir(env.project_path())
             .env("HOME", env.home_dir.path())
+            .env("XDG_CONFIG_HOME", env.home_dir.path().join(".config"))
             .env_remove("GIT_INDEX_FILE")
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")

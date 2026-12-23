@@ -356,7 +356,7 @@ fn test_new_without_init() {
 #[test]
 fn test_new_does_not_overwrite() {
     let env = TestEnv::new();
-    env.write_global_config(&GlobalConfigBuilder::new().id_pattern("%y%m%d").build());
+    env.write_global_config(&GlobalConfigBuilder::new().id_pattern("FIXED").build());
     commands::init().unwrap();
     let args = || NewArgs {
         title: Some("Task".to_string()),

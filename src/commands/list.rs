@@ -15,7 +15,8 @@ use super::{edit, execute_close, execute_reopen};
 use crate::{
     config::Config,
     constants::{
-        FETCH_TIMEOUT, NO_CATEGORIES_MESSAGE, NO_ITEMS_MESSAGE, NO_LABELS_MESSAGE, UNCATEGORIZED,
+        FETCH_TIMEOUT, NO_ATTACHMENTS_MESSAGE, NO_CATEGORIES_MESSAGE, NO_ITEMS_MESSAGE,
+        NO_LABELS_MESSAGE, NO_TEMPLATES_MESSAGE, UNCATEGORIZED,
     },
     item::{matches_filter, FilterCriteria, Item},
     storage::{
@@ -23,7 +24,7 @@ use crate::{
         remote::{self, ListedItem, RemoteItems},
         ItemRef, LoadedItem,
     },
-    ui::{self, InteractiveArgs, ItemAction},
+    ui::{self, InteractiveArgs, ItemAction, StatusColumn},
 };
 
 /// Sort order for listing
@@ -43,6 +44,8 @@ pub enum StatusFilter {
     Open,
     /// Show only closed/archived items
     Closed,
+    /// Show only templates
+    Templates,
 }
 
 /// Where the listed items come from
@@ -128,7 +131,7 @@ pub fn load_remote(
     }
 }
 
-/// Loads the open or closed items that match the filter, together with the given remote ones.
+/// Loads the items with the given status that match the filter, together with the given remote ones.
 pub fn collect_items(
     config: &Config,
     source: Source,
@@ -141,6 +144,9 @@ pub fn collect_items(
         (Source::Local, StatusFilter::Closed) => {
             storage::load_items(storage::walk_archived(config))
         }
+        (Source::Local, StatusFilter::Templates) => {
+            storage::load_items(storage::walk_templates(config))
+        }
         (Source::Remote { .. }, _) => vec![],
     };
     let (remote_only, closed_on_remote): (Vec<Item>, &[Item]) = match (remote, status, source) {
@@ -151,18 +157,15 @@ pub fn collect_items(
         (Some(remote), StatusFilter::Closed, Source::Remote { .. }) => {
             ([&*remote.closed, &*remote.closed_on_remote].concat(), &[])
         }
+        (Some(remote), StatusFilter::Templates, _) => (remote.templates.clone(), &[]),
     };
 
     let mut items = ListedItem::combine(local, remote_only, closed_on_remote);
-    retain_matching(&mut items, config, criteria);
-    items
-}
-
-fn retain_matching(items: &mut Vec<ListedItem>, config: &Config, criteria: &FilterCriteria) {
     items.retain(|ListedItem { item, .. }| {
         let category = storage::item_category(config, item);
         matches_filter(item, criteria, category.as_deref())
     });
+    items
 }
 
 /// Sorts items in place by the given sort order.
@@ -178,12 +181,12 @@ pub fn sort_items(items: &mut [ListedItem], sort: SortBy) {
 ///
 /// Those of remote items are absolute, as the git directory can be outside of the project.
 pub fn print_paths(items: &[ListedItem], source: Source, config: &Config) -> Result<()> {
+    let paths = items.iter().filter_map(|listed| listed.item.path.as_ref());
     match source {
-        Source::Local => ui::print_paths(items, config),
-        Source::Remote { .. } => {
-            let paths = items.iter().filter_map(|listed| listed.item.path.as_ref());
-            ui::print_lines(paths.map(|path| path.display()))
+        Source::Local => {
+            ui::print_lines(paths.map(|path| config.relative_path(path).display().to_string()))
         }
+        Source::Remote { .. } => ui::print_lines(paths.map(|path| path.display())),
     }
 }
 
@@ -242,7 +245,7 @@ fn handle_item_action(action: ItemAction, config: &Config) -> Result<()> {
         ItemAction::Close(path) => execute_close(None, Some(path)),
         ItemAction::Reopen(path) => execute_reopen(None, Some(path)),
         ItemAction::Delete(path) => {
-            let item = Item::load(&path)?;
+            let LoadedItem { path, item } = ItemRef::File(path).resolve_for_change(config)?;
             if ui::confirm(&format!("Delete '{}'?", item.title()))? == Some(true) {
                 storage::delete_item(&path)?;
                 println!(
@@ -332,7 +335,12 @@ fn execute_facet(facet: &Facet, interactive: InteractiveArgs, config: &Config) -
         .filter(|listed| (facet.values)(&listed.item, config).contains(selected_value))
         .collect();
 
-    if let Some(selection) = ui::select_item("Select an item to open", &items, config, true)? {
+    if let Some(selection) = ui::select_item(
+        "Select an item to open",
+        &items,
+        config,
+        StatusColumn::Shown,
+    )? {
         ui::open_item_in_editor(&items[selection].item, config)?;
     }
     Ok(())
@@ -344,7 +352,7 @@ fn execute_attachments(options: ListOptions, config: &Config) -> Result<()> {
         ItemRef::from_options(options.id, options.file)?.resolve(config)?;
 
     if item.attachments().is_empty() {
-        println!("No attachments.");
+        println!("{NO_ATTACHMENTS_MESSAGE}");
         return Ok(());
     }
 
@@ -381,16 +389,16 @@ fn execute_meta(options: ListOptions, config: &Config) -> Result<()> {
 fn execute_templates(options: &ListOptions, config: &Config) -> Result<()> {
     let is_interactive = options.interactive.should_run(config);
     let remote = load_remote(config, options.source, is_interactive)?;
-    let local = match options.source {
-        Source::Local => storage::load_items(storage::walk_templates(config)),
-        Source::Remote { .. } => vec![],
-    };
-    let remote_only = remote.map(|remote| remote.templates).unwrap_or_default();
-    let mut templates = ListedItem::combine(local, remote_only, &[]);
-    retain_matching(&mut templates, config, &options.criteria());
+    let mut templates = collect_items(
+        config,
+        options.source,
+        StatusFilter::Templates,
+        &options.criteria(),
+        remote.as_ref(),
+    );
 
     if templates.is_empty() {
-        println!("No templates found.");
+        println!("{NO_TEMPLATES_MESSAGE}");
         return Ok(());
     }
     sort_items(&mut templates, options.sort);
@@ -399,7 +407,12 @@ fn execute_templates(options: &ListOptions, config: &Config) -> Result<()> {
         return print_paths(&templates, options.source, config);
     }
 
-    if let Some(selection) = ui::select_item("Select a template", &templates, config, false)? {
+    if let Some(selection) = ui::select_item(
+        "Select a template",
+        &templates,
+        config,
+        StatusColumn::Hidden,
+    )? {
         ui::open_item_in_editor(&templates[selection].item, config)?;
     }
     Ok(())
