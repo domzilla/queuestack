@@ -43,6 +43,6 @@ All important user-facing changes must be written to `CHANGELOG.md`. If CLI comm
 
 ## Release
 1. Bump the version in `Cargo.toml` and commit: `Bump version to X.Y.Z`
-2. Run `homebrew-publish`. It tags and pushes, CI then builds the GitHub release and updates the formula in `domzilla/homebrew-tap`.
+2. Push `master` to both remotes (`origin` and `github.com`), then run `publish`. It tags and pushes the tag, CI then builds the GitHub release and updates the formula in `domzilla/homebrew-tap`.
 
 If CI fails to update the formula, do it manually in the local checkout of the tap: `/Users/dom/GIT/Homebrew/homebrew-tap/Formula/queuestack.rb`
