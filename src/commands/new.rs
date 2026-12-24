@@ -6,7 +6,6 @@
 //! Licensed under the MIT License.
 
 use anyhow::{bail, Result};
-use chrono::Utc;
 
 use super::{ensure_not_empty, list::sort_items, SortBy};
 use crate::{
@@ -15,6 +14,7 @@ use crate::{
     editor, id,
     item::{normalize_identifier, Frontmatter, Item, Status},
     storage::{self, remote::ListedItem, AttachmentResult, LoadedItem, Vocabulary},
+    timestamp::Timestamp,
     tui::{self, screens::NewItemWizard},
     ui::{self, InteractiveArgs, StatusColumn},
 };
@@ -155,7 +155,7 @@ fn create(config: &mut Config, draft: Draft, can_prompt: bool) -> Result<LoadedI
         id: id::generate(config.id_pattern()),
         title: draft.title,
         author: config.user_name_or_prompt(can_prompt)?,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         status: draft.status,
         labels: vec![],
         attachments: vec![],

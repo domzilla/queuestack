@@ -121,8 +121,6 @@ pub fn serialize(frontmatter: &Frontmatter, body: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Utc};
-
     use super::*;
     use crate::item::Status;
 
@@ -131,7 +129,7 @@ mod tests {
             id: "260109-02F7K9M".to_string(),
             title: "Test: \"Item\" #1\n--- 'x'".to_string(),
             author: "Test Author".to_string(),
-            created_at: DateTime::<Utc>::from_timestamp(1_767_960_000, 123_456_000).unwrap(),
+            created_at: "2026-01-09T12:00:00.123456Z".parse().unwrap(),
             status: Status::Closed,
             labels: vec!["bug".to_string(), "no".to_string()],
             attachments: vec!["1-a.png".to_string(), "https://example.com".to_string()],

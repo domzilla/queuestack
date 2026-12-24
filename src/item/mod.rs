@@ -15,14 +15,13 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use self::{
     search::{matches_filter, matches_query, FilterCriteria},
     slug::slugify,
 };
-use crate::constants::ITEM_FILE_EXTENSION;
+use crate::{constants::ITEM_FILE_EXTENSION, timestamp::Timestamp};
 
 /// Normalizes a label or category by replacing invalid characters with hyphens
 /// and converting to lowercase.
@@ -76,7 +75,7 @@ pub struct Frontmatter {
     pub author: String,
 
     /// Creation timestamp (UTC)
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 
     /// Item status
     #[serde(default)]
@@ -192,7 +191,7 @@ impl Item {
     }
 
     /// Returns the creation timestamp
-    pub const fn created_at(&self) -> DateTime<Utc> {
+    pub const fn created_at(&self) -> Timestamp {
         self.frontmatter.created_at
     }
 
@@ -281,7 +280,7 @@ mod tests {
             id: id.to_string(),
             title: "Test Item".to_string(),
             author: "Test".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             status: Status::Open,
             labels: vec![],
             attachments: vec![],

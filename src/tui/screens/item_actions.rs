@@ -570,7 +570,6 @@ mod tests {
     };
 
     use anyhow::anyhow;
-    use chrono::Utc;
     use crossterm::event::{KeyEvent, KeyModifiers};
     use tempfile::{tempdir, TempDir};
 
@@ -579,6 +578,7 @@ mod tests {
         config::set_home_override,
         constants::{GLOBAL_CONFIG_DIR, GLOBAL_CONFIG_FILENAME},
         item::{Frontmatter, Item},
+        timestamp::Timestamp,
     };
 
     /// Items that a screen loads, which can be changed while it's open
@@ -638,7 +638,7 @@ mod tests {
             id: id.to_string(),
             title: "Title".to_string(),
             author: "Test".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             status: Status::Open,
             labels: vec![label.to_string()],
             attachments: vec![],

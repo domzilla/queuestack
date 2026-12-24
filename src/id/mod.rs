@@ -19,7 +19,7 @@ use std::{
     hash::{BuildHasher, RandomState},
 };
 
-use chrono::{Datelike, Timelike, Utc};
+use jiff::{civil::Time, tz::Offset, Timestamp};
 
 /// Default ID pattern: YYMMDD-TTTTRRR
 pub const DEFAULT_PATTERN: &str = "%y%m%d-%T%RRR";
@@ -52,7 +52,7 @@ pub fn extract_from_file_stem(stem: &str) -> Option<&str> {
 /// # Returns
 /// A `String` containing the generated ID
 pub fn generate(pattern: &str) -> String {
-    let now = Utc::now();
+    let now = Offset::UTC.to_datetime(Timestamp::now());
     let mut result = String::with_capacity(pattern.len() + 8);
     let mut chars = pattern.chars().peekable();
 
@@ -69,11 +69,11 @@ pub fn generate(pattern: &str) -> String {
                     let _ = write!(result, "{:02}", now.day());
                 }
                 Some('j') => {
-                    let _ = write!(result, "{:03}", now.ordinal());
+                    let _ = write!(result, "{:03}", now.day_of_year());
                 }
                 Some('T') => {
-                    let seconds = u64::from(now.num_seconds_from_midnight());
-                    result.push_str(&base32::encode(seconds, TIME_WIDTH));
+                    let seconds = now.time().duration_since(Time::midnight()).as_secs();
+                    result.push_str(&base32::encode(seconds.unsigned_abs(), TIME_WIDTH));
                 }
                 Some('R') => {
                     let mut count = 1;

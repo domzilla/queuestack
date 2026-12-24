@@ -83,17 +83,18 @@ pub fn matches_query(item: &Item, query: &str, full_text: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
-
     use super::*;
-    use crate::item::{Frontmatter, Status};
+    use crate::{
+        item::{Frontmatter, Status},
+        timestamp::Timestamp,
+    };
 
     fn sample_item(title: &str, body: &str) -> Item {
         let frontmatter = Frontmatter {
             id: "260109-02F7K9M".to_string(),
             title: title.to_string(),
             author: "Test".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             status: Status::Open,
             labels: vec![],
             attachments: vec![],
