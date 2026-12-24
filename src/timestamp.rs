@@ -8,7 +8,7 @@
 use std::{fmt, str::FromStr};
 
 use anyhow::{Context, Result};
-use jiff::fmt::strtime;
+use jiff::{civil::DateTime, fmt::strtime, tz::Offset, SignedDuration};
 use serde::{
     de::{self, Visitor},
     Deserialize, Deserializer, Serialize,
@@ -19,12 +19,15 @@ use serde::{
 /// Displayed like `2026-01-09 12:34:56 UTC`, and saved like `2026-01-09T12:34:56Z`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(into = "String")]
-pub struct Timestamp(jiff::Timestamp);
+pub struct Timestamp(
+    /// In UTC. Unlike `jiff::Timestamp`, it reaches the end of the year 9999.
+    DateTime,
+);
 
 impl Timestamp {
     /// Returns the current time.
     pub fn now() -> Self {
-        Self(jiff::Timestamp::now())
+        Self(Offset::UTC.to_datetime(jiff::Timestamp::now()))
     }
 
     /// Formats the time with as many groups of three decimal places as it needs.
@@ -60,34 +63,45 @@ impl FromStr for Timestamp {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self> {
-        let text = s.trim().to_uppercase();
-        let text = ["UTC", "Z"]
-            .iter()
-            .find_map(|utc| text.strip_suffix(utc))
-            .map_or_else(|| text.clone(), |time| format!("{time}+0000"))
-            .replacen('T', " ", 1);
-        let text = truncate_fraction(&text);
-
-        // A space matches any amount of whitespace, including none
-        ["%z", "%:z"]
-            .iter()
-            .find_map(|offset| {
-                let format = format!("%Y-%m-%d %H:%M:%S%.f {offset}");
-                strtime::parse(format, &text).ok()?.to_timestamp().ok()
-            })
+        parse(s)
             .map(Self)
             .with_context(|| format!("invalid time '{s}', expected one like 2026-01-09T12:34:56Z"))
     }
 }
 
-/// Cuts off the decimal places below a nanosecond, which can't be parsed.
-fn truncate_fraction(text: &str) -> String {
-    let Some((time, rest)) = text.split_once('.') else {
-        return text.to_string();
+/// Number of decimal places of a nanosecond
+const MAX_DECIMAL_PLACES: usize = 9;
+
+/// Parses a time and converts it to UTC.
+fn parse(s: &str) -> Option<DateTime> {
+    // RFC 3339 has a hyphen, but ISO 8601 recommends the minus sign
+    let text = s.trim().to_uppercase().replace('\u{2212}', "-");
+    let utc = ["UTC", "Z"].iter().find_map(|utc| text.strip_suffix(utc));
+    let (time, offset) = if let Some(time) = utc {
+        (time, "+0000".to_string())
+    } else {
+        let (time, offset) = text.split_at(text.rfind(['+', '-'])?);
+        let is_separator = |c: char| c == ':' || c.is_whitespace();
+        (time, offset.replace(is_separator, ""))
     };
-    let offset = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-    let digits = &rest[..rest.len() - offset.len()];
-    format!("{time}.{}{offset}", &digits[..digits.len().min(9)])
+    if offset.len() != "+0000".len() {
+        return None;
+    }
+
+    let time = time.trim_end().replacen('T', " ", 1);
+    let time = match time.split_once('.') {
+        Some((seconds, decimals)) if decimals.bytes().all(|b| b.is_ascii_digit()) => {
+            let length = decimals.len().min(MAX_DECIMAL_PLACES);
+            format!("{seconds}.{}", &decimals[..length])
+        }
+        _ => time,
+    };
+
+    // A space matches any amount of whitespace, including none
+    let format = "%Y - %m - %d %H : %M : %S%.f%z";
+    let parsed = strtime::parse(format, format!("{time}{offset}")).ok()?;
+    let offset = SignedDuration::from_secs(parsed.offset()?.seconds().into());
+    parsed.to_datetime().ok()?.checked_sub(offset).ok()
 }
 
 /// Parses within a visitor, as errors have the name and line of the field only then.
@@ -130,6 +144,7 @@ mod tests {
                 "2026-01-09 12:00:00.123456780 UTC",
             ),
             ("1969-12-31T23:59:59.500Z", "1969-12-31 23:59:59.500 UTC"),
+            ("9999-12-31T23:59:59Z", "9999-12-31 23:59:59 UTC"),
         ] {
             let timestamp: Timestamp = saved.parse().unwrap();
             assert_eq!(String::from(timestamp), saved);
@@ -148,6 +163,9 @@ mod tests {
             "2026-01-09  12:00:00Z",
             "2026-01-09t12:00:00z",
             "2026-1-9T12:00:00.0utc",
+            "2026-01-09T07:00:00\u{2212}05:00",
+            "2026-01-09 14:00:00 +02 00",
+            "2026 - 01 - 09 12 : 00 : 00 Z",
         ] {
             assert_eq!(text.parse::<Timestamp>().unwrap(), expected, "{text}");
         }
@@ -166,6 +184,8 @@ mod tests {
             "2026-01-09",
             "2026-01-09T12:00:00",
             "2026-01-09T12:00Z",
+            "2026-01-09T12:00:00+01",
+            "2026-01-09T12:00:00+1:00",
             "2026-02-30T12:00:00Z",
             "2026-01-09T24:00:00Z",
             "1767960000",
