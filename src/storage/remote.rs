@@ -28,6 +28,7 @@ use super::{
 use crate::{
     config::Config,
     constants::MIRROR_DIR,
+    id,
     item::{parser, Item},
 };
 
@@ -468,7 +469,7 @@ fn mirror(config: &Config, stack: &TrackedStack, commit: &OsStr) -> Result<Confi
 }
 
 fn new_temp_dir(mirrors_dir: &Path) -> PathBuf {
-    mirrors_dir.join(format!("tmp-{:016x}", rand::random::<u64>()))
+    mirrors_dir.join(format!("tmp-{:016x}", id::random()))
 }
 
 /// Writes the stack of a commit to a directory, using its own index instead of the user's.

@@ -14,7 +14,10 @@
 
 pub mod base32;
 
-use std::fmt::Write;
+use std::{
+    fmt::Write,
+    hash::{BuildHasher, RandomState},
+};
 
 use chrono::{Datelike, Timelike, Utc};
 
@@ -77,7 +80,8 @@ pub fn generate(pattern: &str) -> String {
                     while chars.next_if_eq(&'R').is_some() {
                         count += 1;
                     }
-                    let random_bytes: Vec<u8> = (0..count).map(|_| rand::random()).collect();
+                    let random_bytes: Vec<u8> =
+                        (0..count).map(|_| random().to_le_bytes()[0]).collect();
                     result.push_str(&base32::encode_bytes(&random_bytes));
                 }
                 Some('%') | None => {
@@ -95,6 +99,13 @@ pub fn generate(pattern: &str) -> String {
     }
 
     result
+}
+
+/// Returns a random number from the keys the standard library uses for hash maps.
+///
+/// Good enough to avoid collisions, but not for anything secret.
+pub(crate) fn random() -> u64 {
+    RandomState::new().hash_one(0)
 }
 
 #[cfg(test)]
@@ -125,6 +136,17 @@ mod tests {
         assert_eq!(id1.len(), 1);
         assert_eq!(id2.len(), 2);
         assert_eq!(id3.len(), 3);
+    }
+
+    #[test]
+    fn test_random_characters_are_evenly_distributed() {
+        const COUNT: usize = 32_000;
+        let mut counts = std::collections::HashMap::new();
+        for c in generate(&format!("%{}", "R".repeat(COUNT))).chars() {
+            *counts.entry(c).or_insert(0_usize) += 1;
+        }
+        assert_eq!(counts.len(), 32);
+        assert!(counts.values().all(|count| (700..1300).contains(count)));
     }
 
     #[test]
