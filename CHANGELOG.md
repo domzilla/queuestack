@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed an empty `$VISUAL` or `$EDITOR` being used as the editor.
 - Fixed `Ctrl+C` not working everywhere in the TUI.
 - Fixed `qs list` crashing if its output was closed early, like by `head`.
+- Fixed bash completions suggesting placeholders like `<QUERY>`. Run `qs setup` again to update them.
 
 ## [0.5.7] - 2026-02-20
 
