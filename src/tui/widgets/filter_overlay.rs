@@ -5,9 +5,9 @@
 //! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     buffer::Buffer,
+    crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Margin, Rect},
     style::{Color, Style},
     text::{Line, Span},
@@ -243,7 +243,7 @@ fn render_help(area: Rect, buf: &mut Buffer) {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::KeyModifiers;
+    use ratatui::crossterm::event::KeyModifiers;
 
     use super::*;
 

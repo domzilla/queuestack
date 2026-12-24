@@ -6,9 +6,9 @@
 //! Licensed under the MIT License.
 
 use anyhow::Result;
-use crossterm::event::KeyCode;
 use ratatui::{
     buffer::Buffer,
+    crossterm::event::KeyCode,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -124,7 +124,7 @@ pub fn confirm(message: &str) -> Result<Option<bool>> {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::{KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 
     use super::*;
 

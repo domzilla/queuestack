@@ -10,8 +10,8 @@
 use std::{path::PathBuf, time::Instant};
 
 use anyhow::{Error, Result};
-use crossterm::event::KeyCode;
 use ratatui::{
+    crossterm::event::KeyCode,
     layout::{Constraint, Layout},
     style::{Color, Style},
     text::{Line, Span},
@@ -570,7 +570,7 @@ mod tests {
     };
 
     use anyhow::anyhow;
-    use crossterm::event::{KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
     use tempfile::{tempdir, TempDir};
 
     use super::*;

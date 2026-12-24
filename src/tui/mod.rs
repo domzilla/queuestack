@@ -11,8 +11,10 @@ pub mod terminal;
 pub mod widgets;
 
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Frame;
+use ratatui::{
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    Frame,
+};
 
 use crate::tui::{
     event::{EventHandler, TuiEvent},

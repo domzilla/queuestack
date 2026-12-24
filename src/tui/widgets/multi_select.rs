@@ -5,9 +5,9 @@
 //! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     buffer::Buffer,
+    crossterm::event::{KeyCode, KeyEvent},
     layout::Rect,
     style::Modifier,
     text::{Line, Span},
@@ -108,7 +108,7 @@ impl MultiSelect {
     }
 
     /// Move selection up.
-    pub fn select_previous(&mut self) {
+    pub const fn select_previous(&mut self) {
         if self.items.is_empty() {
             return;
         }
@@ -126,7 +126,7 @@ impl MultiSelect {
     }
 
     /// Move selection down.
-    pub fn select_next(&mut self) {
+    pub const fn select_next(&mut self) {
         if self.items.is_empty() {
             return;
         }

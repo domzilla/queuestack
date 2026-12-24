@@ -5,9 +5,9 @@
 //! Copyright (c) 2026 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
-use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     buffer::Buffer,
+    crossterm::event::{KeyCode, KeyEvent},
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -251,7 +251,7 @@ impl<A: Copy> ActionMenu<A> {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::KeyModifiers;
+    use ratatui::crossterm::event::KeyModifiers;
 
     use super::*;
 

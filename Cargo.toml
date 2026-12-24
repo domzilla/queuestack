@@ -23,8 +23,7 @@ yaml_serde = "0.10"
 toml = "0.8"
 jiff = { version = "1", default-features = false, features = ["std"] }
 anyhow = "1"
-ratatui = "0.29"
-crossterm = "0.28"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 unicode-width = "0.2"
 shlex = "1"
 

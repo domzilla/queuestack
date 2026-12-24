@@ -7,9 +7,9 @@
 
 use std::collections::HashSet;
 
-use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     buffer::Buffer,
+    crossterm::event::{KeyCode, KeyEvent},
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -68,7 +68,7 @@ impl SelectList {
     }
 
     /// Select an item.
-    pub fn select(&mut self, index: usize) {
+    pub const fn select(&mut self, index: usize) {
         self.state.select(Some(index));
     }
 
