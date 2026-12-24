@@ -13,10 +13,10 @@ use std::{
 use anyhow::{Context, Result};
 use clap::Command;
 use clap_complete::Shell;
-use owo_colors::OwoColorize;
 
 use super::completions::generate_to_string;
 use crate::{
+    color::Colorize,
     config::{home_dir, GlobalConfig},
     constants::{
         BASH_COMPLETIONS_DIR, BASH_COMPLETION_FILE, ELVISH_COMPLETIONS_DIR, ELVISH_COMPLETION_FILE,

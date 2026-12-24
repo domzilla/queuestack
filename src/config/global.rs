@@ -13,10 +13,10 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use owo_colors::OwoColorize;
 use serde::Deserialize;
 
 use crate::{
+    color::Colorize,
     constants::{
         DEFAULT_ARCHIVE_DIR, DEFAULT_STACK_DIR, DEFAULT_TEMPLATE_DIR, GLOBAL_CONFIG_DIR,
         GLOBAL_CONFIG_FILENAME,

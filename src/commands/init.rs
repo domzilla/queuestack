@@ -8,9 +8,11 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
-use owo_colors::OwoColorize;
 
-use crate::config::{project::PROJECT_CONFIG_FILE, Config, ProjectConfig};
+use crate::{
+    color::Colorize,
+    config::{project::PROJECT_CONFIG_FILE, Config, ProjectConfig},
+};
 
 /// Executes the init command.
 pub fn execute() -> Result<()> {

@@ -14,7 +14,6 @@ use std::{
 };
 
 use anyhow::{bail, Context, Result};
-use owo_colors::OwoColorize;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub use crate::tui::screens::{
@@ -22,6 +21,7 @@ pub use crate::tui::screens::{
     select_item_with_actions, ItemAction,
 };
 use crate::{
+    color::Colorize,
     config::Config,
     constants::{
         UI_COL_ID_WIDTH, UI_COL_REMOTE_WIDTH, UI_COL_STATUS_WIDTH, UI_LABELS_TRUNCATE_LEN,

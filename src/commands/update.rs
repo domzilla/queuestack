@@ -8,10 +8,10 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use owo_colors::OwoColorize;
 
 use super::ensure_not_empty;
 use crate::{
+    color::Colorize,
     config::Config,
     item::normalize_identifier,
     storage::{self, ItemRef, LoadedItem},

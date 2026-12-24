@@ -8,9 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
-use owo_colors::OwoColorize;
 
 use crate::{
+    color::Colorize,
     config::Config,
     item::{Item, Status},
     storage::{self, ItemRef, LoadedItem},

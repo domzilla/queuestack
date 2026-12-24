@@ -7,10 +7,10 @@
 
 use anyhow::{bail, Result};
 use chrono::Utc;
-use owo_colors::OwoColorize;
 
 use super::{ensure_not_empty, list::sort_items, SortBy};
 use crate::{
+    color::Colorize,
     config::Config,
     editor, id,
     item::{normalize_identifier, Frontmatter, Item, Status},

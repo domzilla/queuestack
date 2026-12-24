@@ -9,10 +9,10 @@
 use std::{cmp::Reverse, collections::HashMap, path::PathBuf};
 
 use anyhow::Result;
-use owo_colors::OwoColorize;
 
 use super::{edit, execute_close, execute_reopen};
 use crate::{
+    color::Colorize,
     config::Config,
     constants::{
         FETCH_TIMEOUT, NO_ATTACHMENTS_MESSAGE, NO_CATEGORIES_MESSAGE, NO_ITEMS_MESSAGE,

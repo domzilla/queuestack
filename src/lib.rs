@@ -15,6 +15,7 @@
 //! Copyright (c) 2025 Dominic Rodemer. All rights reserved.
 //! Licensed under the MIT License.
 
+pub mod color;
 pub mod commands;
 pub mod config;
 pub mod constants;

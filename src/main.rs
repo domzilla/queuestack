@@ -13,10 +13,12 @@ use clap::{
     ArgGroup, Args, CommandFactory, Parser, Subcommand,
 };
 use clap_complete::Shell;
-use owo_colors::OwoColorize;
-use queuestack::commands::{
-    self, AttachAddArgs, AttachRemoveArgs, InteractiveArgs, ListMode, ListOptions, NewArgs,
-    SearchArgs, SortBy, Source, StatusFilter, UpdateArgs,
+use queuestack::{
+    color::Colorize,
+    commands::{
+        self, AttachAddArgs, AttachRemoveArgs, InteractiveArgs, ListMode, ListOptions, NewArgs,
+        SearchArgs, SortBy, Source, StatusFilter, UpdateArgs,
+    },
 };
 
 const STYLES: Styles = Styles::styled()
@@ -25,7 +27,7 @@ const STYLES: Styles = Styles::styled()
     .literal(AnsiColor::Green.on_default())
     .placeholder(AnsiColor::Cyan.on_default());
 
-// Raw ANSI codes instead of owo_colors, so that concat!() can assemble the help texts.
+// Raw ANSI codes instead of Colorize, so that concat!() can assemble the help texts.
 macro_rules! h {
     ($s:expr) => {
         concat!("\x1b[1;33m", $s, "\x1b[0m") // bold yellow (header)

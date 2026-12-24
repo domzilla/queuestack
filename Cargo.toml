@@ -25,7 +25,6 @@ chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
 walkdir = "2"
 rand = "0.9"
-owo-colors = "4"
 ratatui = "0.29"
 crossterm = "0.28"
 unicode-width = "0.2"
