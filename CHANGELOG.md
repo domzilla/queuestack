@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+
 ### Added
 - Added `list --remote` and `search --remote`, which show items that were pushed by others, but not pulled yet. With `--closed`, they also show items that were closed on the remote, but are still open locally.
 - Added `--fetch` to update the remote items first, without ever asking for credentials. Run `qs setup` again to complete the new options in your shell.
@@ -156,7 +158,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Git commands are skipped for untracked or ignored files.
 - Cancelling a selection with ESC exits silently.
 
-[Unreleased]: https://github.com/domzilla/queuestack/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/domzilla/queuestack/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/domzilla/queuestack/compare/v0.5.7...v0.6.0
+[0.5.7]: https://github.com/domzilla/queuestack/compare/v0.5.6...v0.5.7
+[0.5.6]: https://github.com/domzilla/queuestack/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/domzilla/queuestack/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/domzilla/queuestack/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/domzilla/queuestack/compare/v0.5.2...v0.5.3
