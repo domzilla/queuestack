@@ -198,6 +198,14 @@ mod tests {
     }
 
     #[test]
+    fn test_invalid_time_is_located() {
+        let content = "---\nid: a\ntitle: b\nauthor: c\ncreated_at: nope\n---\n";
+        let error = format!("{:#}", parse(content).unwrap_err());
+        assert!(error.contains("created_at"), "{error}");
+        assert!(error.contains("line 5"), "{error}");
+    }
+
+    #[test]
     fn test_whitespace_after_delimiter() {
         let content =
             "---\nid: a\ntitle: b\nauthor: c\ncreated_at: 2026-01-09T12:00:00Z\n--- \r\n\r\nBody";

@@ -19,7 +19,11 @@ use std::{
     hash::{BuildHasher, RandomState},
 };
 
-use jiff::{civil::Time, tz::Offset, Timestamp};
+use jiff::{
+    civil::{DateTime, Time},
+    tz::Offset,
+    Timestamp,
+};
 
 /// Default ID pattern: YYMMDD-TTTTRRR
 pub const DEFAULT_PATTERN: &str = "%y%m%d-%T%RRR";
@@ -52,7 +56,10 @@ pub fn extract_from_file_stem(stem: &str) -> Option<&str> {
 /// # Returns
 /// A `String` containing the generated ID
 pub fn generate(pattern: &str) -> String {
-    let now = Offset::UTC.to_datetime(Timestamp::now());
+    generate_at(pattern, Offset::UTC.to_datetime(Timestamp::now()))
+}
+
+fn generate_at(pattern: &str, now: DateTime) -> String {
     let mut result = String::with_capacity(pattern.len() + 8);
     let mut chars = pattern.chars().peekable();
 
@@ -121,11 +128,10 @@ mod tests {
     }
 
     #[test]
-    fn test_date_tokens() {
-        let id = generate("%y%m%d");
-        assert_eq!(id.len(), 6);
-        // Should be numeric
-        assert!(id.chars().all(|c| c.is_ascii_digit()));
+    fn test_date_and_time_tokens() {
+        let now = "2026-02-03T23:59:59".parse().unwrap();
+        assert_eq!(generate_at("%y%m%d-%T", now), "260203-2MBZ");
+        assert_eq!(generate_at("%j", now), "034");
     }
 
     #[test]
@@ -160,14 +166,6 @@ mod tests {
     fn test_escaped_percent() {
         let id = generate("100%%");
         assert_eq!(id, "100%");
-    }
-
-    #[test]
-    fn test_day_of_year() {
-        let id = generate("%j");
-        assert_eq!(id.len(), 3);
-        let day: u32 = id.parse().unwrap();
-        assert!((1..=366).contains(&day));
     }
 
     #[test]

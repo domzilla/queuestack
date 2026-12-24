@@ -47,6 +47,22 @@ fn test_list_filter_by_status() {
 }
 
 #[test]
+fn test_list_skips_symlinks() {
+    let env = setup_test_env();
+    let item = create_test_item(&env, "260101-AAA", "Task", "open", &[], None);
+    let outside = env.project_path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::copy(&item, outside.join("260102-BBB.md")).unwrap();
+    std::os::unix::fs::symlink(&item, env.stack_path().join("260103-CCC.md")).unwrap();
+    std::os::unix::fs::symlink(&outside, env.stack_path().join("linked")).unwrap();
+
+    assert_eq!(
+        qs_stdout(&env, &["list", "--no-interactive"]),
+        "queuestack/260101-AAA-task.md\n"
+    );
+}
+
+#[test]
 fn test_list_filter_by_label() {
     let env = setup_test_env();
     create_test_item(&env, "260101-AAA", "A", "open", &["bug"], None);

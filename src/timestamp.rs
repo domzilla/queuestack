@@ -14,7 +14,9 @@ use serde::{
     Deserialize, Deserializer, Serialize,
 };
 
-/// A point in time. Displayed like `2026-01-09 12:34:56 UTC`, and saved like `2026-01-09T12:34:56Z`.
+/// A point in time.
+///
+/// Displayed like `2026-01-09 12:34:56 UTC`, and saved like `2026-01-09T12:34:56Z`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(into = "String")]
 pub struct Timestamp(jiff::Timestamp);
@@ -64,6 +66,7 @@ impl FromStr for Timestamp {
             .find_map(|utc| text.strip_suffix(utc))
             .map_or_else(|| text.clone(), |time| format!("{time}+0000"))
             .replacen('T', " ", 1);
+        let text = truncate_fraction(&text);
 
         // A space matches any amount of whitespace, including none
         ["%z", "%:z"]
@@ -75,6 +78,16 @@ impl FromStr for Timestamp {
             .map(Self)
             .with_context(|| format!("invalid time '{s}', expected one like 2026-01-09T12:34:56Z"))
     }
+}
+
+/// Cuts off the decimal places below a nanosecond, which can't be parsed.
+fn truncate_fraction(text: &str) -> String {
+    let Some((time, rest)) = text.split_once('.') else {
+        return text.to_string();
+    };
+    let offset = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let digits = &rest[..rest.len() - offset.len()];
+    format!("{time}.{}{offset}", &digits[..digits.len().min(9)])
 }
 
 /// Parses within a visitor, as errors have the name and line of the field only then.
@@ -138,6 +151,12 @@ mod tests {
         ] {
             assert_eq!(text.parse::<Timestamp>().unwrap(), expected, "{text}");
         }
+
+        let precise = "2026-01-09T12:00:00.1234567891+00:00";
+        assert_eq!(
+            String::from(precise.parse::<Timestamp>().unwrap()),
+            "2026-01-09T12:00:00.123456789Z"
+        );
     }
 
     #[test]

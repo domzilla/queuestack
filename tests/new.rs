@@ -13,7 +13,7 @@ use common::{
 };
 use queuestack::{
     commands::{self, NewArgs},
-    Item,
+    Item, Timestamp,
 };
 
 #[test]
@@ -26,10 +26,14 @@ fn test_new_creates_item() {
         ..NewArgs::default()
     };
 
+    let before = Timestamp::now();
     commands::new(args).expect("new should succeed");
+    let after = Timestamp::now();
 
     let files = env.list_stack_files();
     assert_eq!(files.len(), 1, "Should have one item");
+    let created_at = Item::load(&files[0]).unwrap().created_at();
+    assert!((before..=after).contains(&created_at));
 
     let content = env.read_item(&files[0]);
     assert!(

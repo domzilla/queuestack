@@ -124,17 +124,12 @@ impl TestEnv {
 
     /// Lists all files in the archive directory (recursive, including categories).
     pub fn list_archive_files(&self) -> Vec<PathBuf> {
-        self.list_files_recursive(&self.archive_path())
+        walk_item_files(&self.archive_path())
     }
 
     /// Lists all files in the template directory (recursive, including categories).
     pub fn list_template_files(&self) -> Vec<PathBuf> {
-        self.list_files_recursive(&self.template_path())
-    }
-
-    /// Lists all .md files in a directory recursively.
-    fn list_files_recursive(&self, dir: &Path) -> Vec<PathBuf> {
-        walk_item_files(dir)
+        walk_item_files(&self.template_path())
     }
 
     /// Lists all .md files in a directory (non-recursive).
@@ -157,13 +152,7 @@ impl TestEnv {
 
     /// Counts total items across all locations.
     pub fn count_all_items(&self) -> usize {
-        let stack_count = self.count_items_recursive(&self.stack_path());
-        stack_count
-    }
-
-    /// Counts .md files recursively in a directory.
-    fn count_items_recursive(&self, dir: &Path) -> usize {
-        walk_item_files(dir).len()
+        walk_item_files(&self.stack_path()).len()
     }
 
     /// Reads an item file by its path and returns the content.

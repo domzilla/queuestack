@@ -503,7 +503,6 @@ fn check_out(stack: &TrackedStack, commit: &OsStr, dir: &Path) -> Result<PathBuf
     Ok(tree.join(&stack.path).components().collect())
 }
 
-/// Write-protects all files in a directory.
 fn write_protect(dir: &Path) -> Result<()> {
     let entries = fs::read_dir(dir).with_context(|| format!("Failed to read {}", dir.display()))?;
     for entry in entries {
