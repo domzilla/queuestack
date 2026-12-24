@@ -20,7 +20,7 @@ clap = { version = "4", features = ["derive", "color"] }
 clap_complete = "4"
 serde = { version = "1", features = ["derive"] }
 yaml_serde = "0.10"
-toml = "0.8"
+toml = "1"
 jiff = { version = "1", default-features = false, features = ["std"] }
 anyhow = "1"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
