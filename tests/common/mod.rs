@@ -134,17 +134,7 @@ impl TestEnv {
 
     /// Lists all .md files in a directory recursively.
     fn list_files_recursive(&self, dir: &Path) -> Vec<PathBuf> {
-        if !dir.exists() {
-            return Vec::new();
-        }
-        walkdir::WalkDir::new(dir)
-            .min_depth(1)
-            .into_iter()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file())
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
-            .map(|e| e.into_path())
-            .collect()
+        walk_item_files(dir)
     }
 
     /// Lists all .md files in a directory (non-recursive).
@@ -173,15 +163,7 @@ impl TestEnv {
 
     /// Counts .md files recursively in a directory.
     fn count_items_recursive(&self, dir: &Path) -> usize {
-        if !dir.exists() {
-            return 0;
-        }
-        walkdir::WalkDir::new(dir)
-            .into_iter()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file())
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
-            .count()
+        walk_item_files(dir).len()
     }
 
     /// Reads an item file by its path and returns the content.
@@ -191,17 +173,11 @@ impl TestEnv {
 
     /// Finds an item file by partial ID match.
     pub fn find_item_by_id(&self, partial_id: &str) -> Option<PathBuf> {
-        walkdir::WalkDir::new(self.stack_path())
-            .into_iter()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file())
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
-            .map(|e| e.into_path())
-            .find(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|name| name.to_lowercase().contains(&partial_id.to_lowercase()))
-            })
+        walk_item_files(&self.stack_path()).into_iter().find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.to_lowercase().contains(&partial_id.to_lowercase()))
+        })
     }
 }
 
@@ -213,6 +189,28 @@ impl Drop for TestEnv {
         // Clear the thread-local home override
         set_home_override(None);
     }
+}
+
+/// Returns the paths of all files and directories in a directory, recursively.
+///
+/// Doesn't follow symlinks. Empty if the directory doesn't exist.
+pub fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        paths.push(entry.path());
+        if entry.file_type().unwrap().is_dir() {
+            paths.extend(walk(&entry.path()));
+        }
+    }
+    paths
+}
+
+/// Returns the paths of all .md files in a directory, recursively.
+fn walk_item_files(dir: &Path) -> Vec<PathBuf> {
+    let mut paths = walk(dir);
+    paths
+        .retain(|p| p.extension().is_some_and(|ext| ext == "md") && p.is_file() && !p.is_symlink());
+    paths
 }
 
 // =============================================================================
@@ -725,12 +723,8 @@ impl TestEnv {
     pub fn list_attachment_files(&self, item_id: &str) -> Vec<PathBuf> {
         // Find the item file first (excluding archive)
         let archive = self.archive_path();
-        let item_path = walkdir::WalkDir::new(self.stack_path())
+        let item_path = walk_item_files(&self.stack_path())
             .into_iter()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file())
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
-            .map(|e| e.into_path())
             .filter(|p| !p.starts_with(&archive)) // Exclude archive
             .find(|p| {
                 p.file_name()

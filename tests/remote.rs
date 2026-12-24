@@ -18,7 +18,7 @@ use std::{
 
 use common::{
     commit_all, create_test_item, git, isolate_git, make_item_content, qs_cmd, qs_stdout,
-    setup_test_env, setup_test_env_non_interactive, write_test_item, RemoteEnv, TestEnv,
+    setup_test_env, setup_test_env_non_interactive, walk, write_test_item, RemoteEnv, TestEnv,
 };
 use predicates::prelude::*;
 use queuestack::{
@@ -1062,9 +1062,8 @@ fn test_details_of_remote_item() {
 
 /// Returns the paths and contents of all files in a directory
 fn read_tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut files: Vec<_> = walkdir::WalkDir::new(dir)
+    let mut files: Vec<_> = walk(dir)
         .into_iter()
-        .map(|entry| entry.unwrap().into_path())
         .map(|path| (path.clone(), fs::read(path).unwrap_or_default()))
         .collect();
     files.sort();

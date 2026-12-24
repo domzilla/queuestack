@@ -19,7 +19,6 @@ use std::{
 };
 
 use anyhow::{anyhow, Context, Result};
-use walkdir::WalkDir;
 
 use super::{
     git, has_item_extension, id_from_filename, is_attachment_dir, load_items, read_id,
@@ -499,17 +498,27 @@ fn check_out(stack: &TrackedStack, commit: &OsStr, dir: &Path) -> Result<PathBuf
         &files,
     )?;
 
-    for entry in WalkDir::new(&tree) {
+    write_protect(&tree)?;
+    // Without the slash that joining an empty path adds, as such a path can't be renamed
+    Ok(tree.join(&stack.path).components().collect())
+}
+
+/// Write-protects all files in a directory.
+fn write_protect(dir: &Path) -> Result<()> {
+    let entries = fs::read_dir(dir).with_context(|| format!("Failed to read {}", dir.display()))?;
+    for entry in entries {
         let entry = entry?;
-        // Symlinks are skipped, as this would change the file they point to
-        if entry.file_type().is_file() {
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            write_protect(&entry.path())?;
+        } else if file_type.is_file() {
+            // Symlinks are skipped, as this would change the file they point to
             let mut permissions = entry.metadata()?.permissions();
             permissions.set_readonly(true);
             fs::set_permissions(entry.path(), permissions)?;
         }
     }
-    // Without the slash that joining an empty path adds, as such a path can't be renamed
-    Ok(tree.join(&stack.path).components().collect())
+    Ok(())
 }
 
 /// Deletes the mirrors of other commits that weren't used lately.

@@ -23,7 +23,6 @@ yaml_serde = "0.10"
 toml = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
-walkdir = "2"
 ratatui = "0.29"
 crossterm = "0.28"
 unicode-width = "0.2"

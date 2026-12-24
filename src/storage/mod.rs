@@ -11,11 +11,11 @@ pub mod remote;
 use std::{
     collections::BTreeSet,
     ffi::OsStr,
+    fs,
     path::{Path, PathBuf},
 };
 
 use anyhow::{bail, Context, Result};
-use walkdir::WalkDir;
 
 use crate::{
     config::Config,
@@ -115,15 +115,27 @@ const ITEM_DEPTH: usize = 2;
 const STACK_ITEM_DEPTH: usize = ITEM_DEPTH + 1;
 
 /// Walks item files in a directory up to the given depth, skipping attachments.
-fn walk_item_files(root: PathBuf, max_depth: usize) -> impl Iterator<Item = PathBuf> {
-    WalkDir::new(root)
-        .max_depth(max_depth)
-        .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !e.file_type().is_dir() || !is_attachment_dir(e.path()))
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-        .map(walkdir::DirEntry::into_path)
-        .filter(|path| has_item_extension(path))
+fn walk_item_files(root: &Path, max_depth: usize) -> impl Iterator<Item = PathBuf> {
+    let mut paths = Vec::new();
+    collect_item_files(root, max_depth, &mut paths);
+    paths.into_iter()
+}
+
+/// Skips everything that can't be read, and symlinks.
+fn collect_item_files(dir: &Path, max_depth: usize, paths: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if file_type.is_dir() {
+            if max_depth > 1 && !is_attachment_dir(&path) {
+                collect_item_files(&path, max_depth - 1, paths);
+            }
+        } else if file_type.is_file() && has_item_extension(&path) {
+            paths.push(path);
+        }
+    }
 }
 
 /// Checks the extension only. Files in attachment directories can have it too.
@@ -144,18 +156,18 @@ pub fn walk_items(config: &Config) -> impl Iterator<Item = PathBuf> {
     let archive_path = config.archive_path();
     let template_path = config.template_path();
 
-    walk_item_files(config.stack_path(), STACK_ITEM_DEPTH)
+    walk_item_files(&config.stack_path(), STACK_ITEM_DEPTH)
         .filter(move |p| !p.starts_with(&archive_path) && !p.starts_with(&template_path))
 }
 
 /// Walks all archived item files.
 pub fn walk_archived(config: &Config) -> impl Iterator<Item = PathBuf> {
-    walk_item_files(config.archive_path(), ITEM_DEPTH)
+    walk_item_files(&config.archive_path(), ITEM_DEPTH)
 }
 
 /// Walks all template files.
 pub fn walk_templates(config: &Config) -> impl Iterator<Item = PathBuf> {
-    walk_item_files(config.template_path(), ITEM_DEPTH)
+    walk_item_files(&config.template_path(), ITEM_DEPTH)
 }
 
 /// Walks all items (both active and archived).
